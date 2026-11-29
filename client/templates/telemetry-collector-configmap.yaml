@@ -331,6 +331,35 @@ data:
               - 'set(attributes, ParseKeyValue(cache["event_attributes"], "=", " ")) where cache["event_attributes"] != nil'
               - 'keep_keys(attributes, []) where cache["event_attributes"] == nil'
               - 'set(attributes["event.name"], cache["event_name"]) where cache["event_name"] != nil'
+              {{- /*
+                THE RUN'S IDENTITY, on EVERY record: the edge and the account it belongs
+                to. Without it a line that is not a contract event leaves as
+                `service=? event=?` with nothing naming whose it is, and the E2E
+                `telemetry-stays-home` row cannot attribute it to a run (it fails
+                closed, "cannot tell"). It is set AFTER `keep_keys`, which empties the
+                attributes of a line outside the contract, so the matched and the
+                unmatched branch both carry it. Both receivers (`file_log` and
+                `file_log/short-lived`) feed this one processor, so one stamp covers both.
+
+                THE KEYS ARE THE ONES THE HARNESS MATCHES
+                (harness/insights_digest.py EDGE_ID_KEYS / ACCOUNT_KEYS):
+                `tracebloc.edge.id` is the numeric edge id of the dashboard's client row
+                and `tracebloc.tenant.account_id` is the account id. NEVER `clientId`:
+                that is the edge's username, a different string from the edge id, and
+                under an edge key it would attribute the record to another edge.
+
+                A value that is not set stamps nothing, so a release whose installer
+                does not pass them yet renders no identity rather than a wrong one. The
+                schema holds each value to a bare token, so it cannot break out of the
+                OTTL string it is quoted into.
+              */}}
+              {{- $identity := default (dict) $tc.identity }}
+              {{- with $identity.edgeId }}
+              - {{ printf "set(attributes[\"tracebloc.edge.id\"], %s)" (toString . | quote) | quote }}
+              {{- end }}
+              {{- with $identity.accountId }}
+              - {{ printf "set(attributes[\"tracebloc.tenant.account_id\"], %s)" (toString . | quote) | quote }}
+              {{- end }}
               - 'truncate_all(attributes, 1024)'
               - 'set(body, "")'
 

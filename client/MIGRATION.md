@@ -1026,12 +1026,14 @@ new one.
   later as well as on Helm 4. Move the pin to Helm 4 before 2026-11-11 anyway.
 
 **What Helm 4 does differently here.** `helm upgrade` picks client-side or
-server-side apply from the method the release's last revision recorded. A
-revision written by the Helm 3 image records none, so an edge the CronJob has
-already upgraded stays on client-side apply. A release last written by a Helm 4
-install (the installers since they moved to Helm 4) applies server-side. See
-`docs/MIGRATIONS.md` for what a server-side apply conflict looks like and how to
-recover from it. Helm 4's `--atomic` (now an alias of `--rollback-on-failure`)
+server-side apply from the method the release's last revision recorded. A release
+last written by a Helm 4 install (the installers since they moved to Helm 4)
+records server-side apply, which conflicts with the fields the chart's own
+`image-refresh` job sets. So on Helm 4 the CronJob passes `--server-side=false` to
+its upgrade and to its rollback, and the first tick moves such a release to
+client-side apply, as every release the Helm 3 image upgraded already is. A Helm 3
+image gets no flag: it has none. See `docs/MIGRATIONS.md` for what a server-side
+apply conflict looks like and how to recover from it. Helm 4's `--atomic` (now an alias of `--rollback-on-failure`)
 also moves the default wait to a watcher that lists and watches every kind the
 release renders, which the CronJob's name-only grants in the GPU device-plugin
 namespace do not allow, so on Helm 4 the CronJob passes `--wait=legacy`, the

@@ -2360,6 +2360,25 @@
           "type": "string",
           "minLength": 1
         },
+        "identity": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The run's identity, stamped on every record the Collector ships (`tracebloc.edge.id`, `tracebloc.tenant.account_id`). Empty stamps nothing. Never the clientId: that is the edge's username, not its edge id.",
+          "properties": {
+            "edgeId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{0,64}$",
+              "description": "The numeric edge id of the dashboard's client row, as a string. A bare token, so it cannot break out of the OTTL string it is rendered into."
+            },
+            "accountId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{0,64}$",
+              "description": "The account id the edge belongs to, as a string. A bare token, so it cannot break out of the OTTL string it is rendered into."
+            }
+          }
+        },
         "tokenSecret": {
           "type": "object",
           "properties": {

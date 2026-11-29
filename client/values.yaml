@@ -1164,6 +1164,17 @@ telemetryCollector:
   classANodeAgentContainers:
     - tracebloc-resource-monitor
 
+  # The run's identity, stamped on EVERY record the Collector ships, as
+  # `tracebloc.edge.id` and `tracebloc.tenant.account_id`. The installer sets both
+  # after login: the numeric edge id of the dashboard's client row and the account
+  # id. They are NOT `clientId`, which is the edge's username and a different
+  # string. A value left empty stamps nothing, so an older installer renders no
+  # identity rather than a wrong one. Pass them as strings (`--set-string`): a
+  # large number given as a bare integer renders in scientific notation.
+  identity:
+    edgeId: ""
+    accountId: ""
+
   # Where the kubelet writes container stdout. Overridable because it is not
   # universal — k3s and some distributions differ — and a wrong path yields a
   # Collector that runs, reports healthy, and collects nothing.

@@ -77,11 +77,23 @@ data:
     # unreadable version passes nothing, which is what every tick passed before,
     # and says so.
     HELM_VERSION_SHORT="$(helm version --short 2>/dev/null || true)"
+    # The apply method, read once for the upgrade and the rollback. Helm 4's
+    # `--server-side=auto` keeps whatever the release's last revision recorded, and
+    # a release a Helm 4 install created records server-side apply. Server-side
+    # apply refuses fields another manager owns, and the chart has two writers of
+    # its own: `image-refresh` (`kubectl set image`) and the creator of the
+    # mysql-root-rotated ConfigMap (`kubectl create`). So the first upgrade after
+    # either conflicts, and the --atomic rollback conflicts with it, leaving the
+    # release `failed`. Client-side apply (a 3-way merge) is what every release
+    # the Helm 3 image upgraded already uses, and it takes those fields over. Only
+    # major 4 gets the flag: Helm 3 has no `--server-side` and refuses it.
+    HELM_APPLY_FLAG=""
     HELM_WAIT_FLAG=""
     case "$HELM_VERSION_SHORT" in
       v4.*)
         HELM_WAIT_FLAG="--wait=legacy"
-        log "helm $HELM_VERSION_SHORT: upgrading with --wait=legacy" ;;
+        HELM_APPLY_FLAG="--server-side=false"
+        log "helm $HELM_VERSION_SHORT: upgrading with --wait=legacy and --server-side=false" ;;
       v[0-9]*)
         log "helm $HELM_VERSION_SHORT: upgrading without --wait=legacy" ;;
       *)
@@ -669,6 +681,7 @@ data:
           esac
           if ! helm rollback "$TRACEBLOC_RELEASE_NAME" "$TARGET_REV" -n "$TRACEBLOC_RELEASE_NAMESPACE" \
               ${ROLLBACK_WAIT_FLAG:+"$ROLLBACK_WAIT_FLAG"} \
+              ${HELM_APPLY_FLAG:+"$HELM_APPLY_FLAG"} \
               --timeout "$TRACEBLOC_UPGRADE_TIMEOUT"; then
             log "ERROR: rollback of '$TRACEBLOC_RELEASE_NAME' to revision $TARGET_REV failed; not upgrading this tick"
             exit 1
@@ -781,9 +794,10 @@ data:
     # wait. Re-check the name at the next helm MAJOR, and `--wait=legacy` whenever
     # the pinned helm image moves: a helm that no longer accepts it fails the tick
     # loudly rather than silently changing the wait.
-    # No --server-side: Helm 4's `auto` applies with the method the release's
-    # last revision recorded. A revision the Helm 3 image wrote records none, so
-    # those edges stay client-side (3-way merge); see docs/MIGRATIONS.md.
+    # `--server-side=false` on Helm 4 (HELM_APPLY_FLAG, read at the top): `auto`
+    # would keep server-side apply on a release a Helm 4 install created, which
+    # conflicts with the chart's own `kubectl set image` writers; see
+    # docs/MIGRATIONS.md.
     # Through atomic_upgrade: same argv, its failure classified. The chart is the
     # file chart_check verified, never a second download.
     atomic_upgrade "$CURRENT" "$LATEST" helm upgrade "$TRACEBLOC_RELEASE_NAME" "$CHECKED_CHART" \
@@ -791,6 +805,7 @@ data:
       --reset-then-reuse-values \
       --atomic \
       ${HELM_WAIT_FLAG:+"$HELM_WAIT_FLAG"} \
+      ${HELM_APPLY_FLAG:+"$HELM_APPLY_FLAG"} \
       --cleanup-on-fail \
       --timeout "$TRACEBLOC_UPGRADE_TIMEOUT"
     log "upgrade complete: $CURRENT -> $LATEST (signature checked)"
