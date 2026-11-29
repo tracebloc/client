@@ -3053,7 +3053,7 @@ failing the render on a nil pointer.
 {{- $digest := $img.digest | default "" -}}
 {{- $tag := $img.tag | default "prod" -}}
 {{- if $digest -}}
-{{- if has $digest (list "sha256:31fe86bd6777894b98059c3dd3f678e8ef6f164eaa44cdcfd9b1790d7a24a470" "sha256:0050bd8f38d07bed86a4f5b5791314516efd47134c98ee75a8968471aa2ebc93" "sha256:f58060c5bba7e88190725c6f4c980c45bc39cad186f507dd5557522db7cda35d") -}}
+{{- if has $digest (list "sha256:d94b15942e7d6e4bcbc8f4a10d570f9058cea3b842b79dfbae9a79371ceff3ee" "sha256:31fe86bd6777894b98059c3dd3f678e8ef6f164eaa44cdcfd9b1790d7a24a470" "sha256:0050bd8f38d07bed86a4f5b5791314516efd47134c98ee75a8968471aa2ebc93" "sha256:f58060c5bba7e88190725c6f4c980c45bc39cad186f507dd5557522db7cda35d") -}}
 8.4
 {{- else if eq $digest "sha256:f546e47fb339e0982c902cef063b081ccf2cbbaf35b475287d583b9bf3163354" -}}
 5.7
