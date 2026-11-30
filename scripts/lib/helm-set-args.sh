@@ -315,6 +315,48 @@ _collector_set_args() {
   info "$_TB_COLLECTOR_OFF_LINE"
 }
 
+# _edge_identity_set_args NS [CLIENT_ID] -- telemetryCollector.identity.edgeId and
+# .accountId, each one --set-string pair, into _TB_IDENTITY_ARGS (an array, bash-3.2 safe): the numeric row id
+# of THIS edge in `tracebloc client list --plain`, its first field, on the line that names
+# the edge by `namespace=NS` or by a last field `username=CLIENT_ID`. Never the clientId
+# (that is the edge's username, not its edge id), never a guess: a list that cannot be
+# read (or not answered within TB_CLIENT_LIST_TIMEOUT, 20s), an edge that is not on it, or a
+# first field that is not all digits passes NOTHING,
+# so the chart stamps nothing and a reconcile keeps whatever the release stored. Each
+# value stands alone: an unread edge id does not hold back the account id, nor the reverse.
+_edge_identity_set_args() {
+  local ns="${1:-}" cid="${2:-}" out id="" acct=""
+  _TB_IDENTITY_ARGS=()
+  command -v tracebloc >/dev/null 2>&1 || return 0
+  if [[ -n "$ns" || -n "$cid" ]]; then
+    out="$(_bounded "${TB_CLIENT_LIST_TIMEOUT:-20}" tracebloc client list --plain 2>/dev/null </dev/null)" || out=""
+    id="$(TB_NS="$ns" TB_CID="$cid" awk '
+      {
+        hit = 0
+        for (i = 2; i <= NF; i++) {
+          if (ENVIRON["TB_NS"] != "" && $i == "namespace=" ENVIRON["TB_NS"]) hit = 1
+        }
+        if (ENVIRON["TB_CID"] != "" && $NF == "username=" ENVIRON["TB_CID"]) hit = 1
+        if (hit) { n++; first = $1 }
+      }
+      END { if (n == 1) print first }' <<<"$out")"
+  fi
+  if [[ "$id" =~ ^[0-9]+$ ]]; then
+    _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.identity.edgeId=$(_helm_set_string_escape "$id")")
+    log "The collector's edge id: ${id}, from the tracebloc client list."
+  fi
+  # The account id: the one `account_id=<n>` line of `tracebloc auth status --plain`
+  # (userinfo's account_id). A CLI that predates it, a sign-in it cannot verify, or
+  # anything but one all-digits value passes nothing.
+  out="$(_bounded "${TB_CLIENT_LIST_TIMEOUT:-20}" tracebloc auth status --plain 2>/dev/null </dev/null)" || out=""
+  acct="$(awk -F= '$1 == "account_id" && $2 ~ /^[0-9]+$/ { n++; v = $2 } END { if (n == 1) print v }' <<<"$out")"
+  if [[ "$acct" =~ ^[0-9]+$ ]]; then
+    _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.identity.accountId=$(_helm_set_string_escape "$acct")")
+    log "The collector's account id: ${acct}, from tracebloc auth status."
+  fi
+  return 0
+}
+
 # _mac_node_storage_steps -- on the macOS node (native k3s on a Mac), before helm: the
 # folders the release's PVs will name must be ones the node mounts, or the PVs would put
 # the data inside its VM (mac-container.sh, _mac_ct_hostpath_mounted); then the job-data

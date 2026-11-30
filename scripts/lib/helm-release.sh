@@ -432,6 +432,9 @@ _reconcile_override_args() {
   # The log Collector: the stored choice stands, else an opt-out of usage events.
   _collector_set_args reuse "$1" "$2"
   _TB_RECONCILE_ARGS+=(${_TB_COLLECTOR_ARGS[@]+"${_TB_COLLECTOR_ARGS[@]}"})
+  # The collector's edge id, from the account's client list; nothing when it cannot be read.
+  _edge_identity_set_args "$2" "${TRACEBLOC_CLIENT_ID:-}"
+  _TB_RECONCILE_ARGS+=(${_TB_IDENTITY_ARGS[@]+"${_TB_IDENTITY_ARGS[@]}"})
   # The local API rides the same reconcile, for the same reason: a release from before localApi
   # existed reuses the chart default, off, while the macOS node's publish (_mac_ct_ensure_node) has
   # just mapped 127.0.0.1 to its NodePort. Force THIS run's decision, the one

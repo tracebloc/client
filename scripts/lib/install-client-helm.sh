@@ -731,6 +731,9 @@ _client_helm_prepare_apply() {
   _mac_runner_set_args
   _gpu_args+=(${_TB_MAC_RUNNER_ARGS[@]+"${_TB_MAC_RUNNER_ARGS[@]}"})
   _gpu_args+=(${_TB_COLLECTOR_ARGS[@]+"${_TB_COLLECTOR_ARGS[@]}"})
+  # The collector's edge id, from the account's client list; nothing when it cannot be read.
+  _edge_identity_set_args "$namespace" "${TB_CLIENT_ID:-}"
+  _gpu_args+=(${_TB_IDENTITY_ARGS[@]+"${_TB_IDENTITY_ARGS[@]}"})
 }
 
 # The helm apply, its record, and a restart of pods a changed credential left on the old one.
