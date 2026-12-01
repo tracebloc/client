@@ -167,7 +167,24 @@ trap 'rm -f "$RENDER" "$ERRLOG" "$CURLERR"' INT TERM HUP
 _tb_done=0 _tb_rc=0
 trap '_tb_rc=$?; rm -f "$RENDER" "$ERRLOG" "$CURLERR"; if [ "$_tb_rc" -eq 0 ] && [ "${_tb_done:-}" != 1 ]; then _tb_rc=1; fi; exit "$_tb_rc"' EXIT
 
+# THE KUBERNETES VERSION THE RENDER CLAIMS. `helm template`
+# has no cluster to ask, so without --kube-version it claims helm's built-in default,
+# and helm before 3.17 defaults below the chart's kubeVersion floor (3.15: v1.30), so
+# the render is refused before any image is read. The images do not depend on it, so
+# a local chart is rendered at its own floor unless the caller passed --kube-version.
+KUBE_ARGS=()
+case " ${HELM_ARGS[*]+"${HELM_ARGS[*]}"} " in
+  *" --kube-version "* | *" --kube-version="*) ;;
+  *)
+    if [ -r "$CHART/Chart.yaml" ]; then
+      kube_floor=$(sed -nE 's/^kubeVersion:[[:space:]]*["'\'']?>=[[:space:]]*v?([0-9]+\.[0-9]+(\.[0-9]+)?).*$/\1/p' "$CHART/Chart.yaml")
+      [ -z "$kube_floor" ] || KUBE_ARGS=(--kube-version "$kube_floor")
+    fi
+    ;;
+esac
+
 if ! helm template "$CHART" \
+      "${KUBE_ARGS[@]+"${KUBE_ARGS[@]}"}" \
       --set storageClass.create=false \
       --set clientId=enumerate-only \
       --set clientPassword=enumerate-only \

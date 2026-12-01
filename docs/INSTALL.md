@@ -452,7 +452,7 @@ helm install my-tracebloc tracebloc/client -n tracebloc -f my-values.yaml
 - [ ] Namespace created or `--create-namespace` used.
 - [ ] Resource requests/limits and storage sizes reviewed in `values.yaml` (e.g. `pvc.mysql`, `pvc.logs`, `pvc.data`).
 - [ ] **MySQL storage is on a LOCAL disk.** The one-line installer's `TRACEBLOC_HOST_DATA_DIR` (and the chart's mysql/logs hostPath) must be local — MySQL/InnoDB corrupts on NFS/CIFS, and the installer preflight fails fast if it is on a network filesystem (including FUSE mounts it can name — sshfs, s3fs, rclone; where the mount table reports only a generic `fuse`/`fuseblk`/`macfuse`, preflight warns instead, since it cannot tell a network mount from a local one). To keep large datasets on a network mount, point the installer's `TRACEBLOC_HOST_DATASET_DIR` at that mount: only the dataset volume moves there; MySQL + logs stay local. The cockpit's Storage meter measures that mount alongside the local disk, so no extra configuration is needed to see the dataset volume filling.
-- [ ] Lint and template checked: `helm lint ./client -f my-values.yaml` and `helm template my-tracebloc ./client -f my-values.yaml`.
+- [ ] Lint and template checked: `helm lint ./client -f my-values.yaml` and `helm template my-tracebloc ./client -f my-values.yaml --kube-version <your cluster's version>`. `helm template` has no cluster to ask, so without `--kube-version` it renders at Helm's built-in default Kubernetes version. Up to Helm 3.16 that default is below the chart's 1.32 floor, and the render is refused.
 
 ---
 

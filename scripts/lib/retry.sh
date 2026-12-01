@@ -24,8 +24,8 @@ _bounded() {
 # _tb_bounded_bg SECONDS CMD… — the deadline with no coreutils: run CMD in the
 # background, stdin preserved (`<&0`; a background job in a non-interactive shell
 # otherwise reads /dev/null), and poll it. On the deadline: TERM, then KILL, and
-# return 124; otherwise CMD's own status. Only CMD itself is signalled, not a
-# process group (job control is off in the installer's shell). SECONDS reads as
+# return 124; otherwise CMD's own status. CMD and its descendants are signalled (see
+# _tb_bounded_wait): job control is off, so there is no process group. SECONDS reads as
 # timeout(1) reads it: a number with an optional s/m/h/d suffix (a fraction rounds
 # UP, so the bound is never shorter than asked), 0 disables the deadline, and
 # anything else is timeout(1)'s 125, "the interval is invalid".
@@ -85,6 +85,24 @@ _tb_bounded_wait() {
       # -> 143 (Not reproducible through `( set -e; … ) || rc=$?` — bash inherits
       # the AND-OR errexit suppression into subshells, which is why the first draft
       # of the guard passed against this bug.)
+      # DESCENDANTS TOO. Signalling only $pid left a child it had spawned (a wrapper
+      # script's `sleep`, a CLI's helper) running, and that child holds the stdout pipe
+      # of the caller's `$(...)` open, so the capture blocked until the child ended on
+      # its own: a 30 s hang on a deadline of 1 s, on every host without the coreutils
+      # deadline, the stock Mac. Captured BEFORE any signal, as _tb_proc_tree does: once
+      # $pid dies its children reparent to init and `pgrep -P` cannot find them. Inline,
+      # not a helper: helm-release.sh hands this function to a bash of its own through
+      # `declare -f`.
+      local _tree="" _todo="$pid" _next _p
+      while [ -n "$_todo" ]; do
+        _next=""
+        for _p in $_todo; do _next="$_next $(pgrep -P "$_p" 2>/dev/null || true)"; done
+        _todo="$(printf '%s\n' $_next)"
+        _tree="$_tree $_todo"
+      done
+      # TERM goes to $pid ALONE: a wrapper shell whose foreground child is TERM'd
+      # prints "Terminated" on its own stderr, the noise the deadline path must not
+      # make. Descendants still alive once $pid has had its grace are cut below.
       kill -TERM "$pid" 2>/dev/null || true
       # ESCALATE IN-LINE, not from a detached subshell that races `wait`: a child
       # ignoring TERM otherwise decides how long the installer waits, and a KILL
@@ -96,9 +114,10 @@ _tb_bounded_wait() {
         sleep "$_TB_CAPTURE_TICK" || true
         _kwait=$(( _kwait + 1 ))
       done
-      if kill -0 "$pid" 2>/dev/null; then
-        kill -KILL "$pid" 2>/dev/null || true
-      fi
+      # shellcheck disable=SC2086
+      for _p in "$pid" $_tree; do
+        if kill -0 "$_p" 2>/dev/null; then kill -KILL "$_p" 2>/dev/null || true; fi
+      done
       wait "$pid" 2>/dev/null || true
       return 124
     fi
