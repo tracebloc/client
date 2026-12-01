@@ -483,6 +483,9 @@ _main_steps_d_to_f() {
   # The GPU training base image, after the example so its multi-GB pull never shares
   # the link with the example's. It does not wait for the pull.
   _prepull_training_parent
+  # The macOS node's one restart, after the pre-pulls it waits for, so the runner never
+  # restarts it while the user works (mac-login-items.sh). Never the install's failure.
+  if declare -F _mac_ct_runner_after_install >/dev/null 2>&1; then _mac_ct_runner_after_install || true; fi
   # A connected, interactive install opens the dashboard with a one-time link
   # that marks the browser as on this machine (install-client-helm.sh), before the
   # summary, whose first next step then says it is open; a link with no browser to

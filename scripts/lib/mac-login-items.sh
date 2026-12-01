@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  mac-login-items.sh -- the macOS node's login items: io.tracebloc.node (part 4)
-#  and the Apple-GPU runner's io.tracebloc.runner (part 4b). Moved out of
+#  and the Apple-GPU runner's io.tracebloc.runner (part 4b), with the install's one
+#  node restart for the runner (part 4c). Moved out of
 #  mac-container.sh, which holds the node (part 3) and every Mac's install
 #  (part 6); the runtime (parts 1 and 2) is mac-runtime.sh.
 #
@@ -563,4 +564,58 @@ _mac_ct_ensure_runner() {
   fi
   log "The tracebloc runner: its login item ${TB_MAC_CT_RUNNER_LABEL} is loaded and runs ${bin} runner."
   _mac_ct_runner_gpu_ready
+}
+
+# ── Part 4c: the install's one node restart ──────────────────
+#  `tracebloc runner --after-install` waits for the node's VM to be quiet, then restarts
+#  the node once and records it, so the runner never restarts it later to measure it again.
+# --wait: covers the GPU parent's pull (11 GB on disk) on a 100 Mbit/s link; past it the
+# CLI restarts nothing and exits 0, so a longer wait would only hold the summary longer.
+TRACEBLOC_MAC_CT_AFTER_INSTALL_WAIT_S=600
+# The call's own bound past the wait: the helm lock, the restart (about a minute), the record.
+TRACEBLOC_MAC_CT_AFTER_INSTALL_SLACK_S=300
+
+# _mac_ct_runner_after_install_known BIN -- 0 when BIN's `runner --help` lists --after-install,
+# so the restart line is printed only for a call that will be made. `--help` runs nothing; a
+# CLI from before the flag, a help that does not finish or one that cannot be read is a skip.
+TRACEBLOC_MAC_CT_AFTER_INSTALL_HELP_S=30
+_mac_ct_runner_after_install_known() {
+  local out rc=0
+  out="$(TRACEBLOC_SKIP_TELEMETRY=1 _bounded "$TRACEBLOC_MAC_CT_AFTER_INSTALL_HELP_S" "$1" runner --help </dev/null 2>&1)" || rc=$?
+  [[ "$rc" -eq 0 && "$out" == *"--after-install"* ]]
+}
+
+# _mac_ct_runner_after_restart_ready -- the restart took place, or may have: the CLI returns when
+# the VM is back (or when the bound killed it mid-restart), not when k3s and the client's
+# workloads answer, so the readiness gate runs again, bounded as step f's own, and sets
+# TRACEBLOC_CLIENT_STATE from what it then sees. The dashboard link and the summary read that
+# state, so neither reports a client that is still down as connected.
+_mac_ct_runner_after_restart_ready() {
+  declare -F _client_ready_gate >/dev/null 2>&1 || return 0
+  _client_ready_gate "${namespace:-default}" "${ready_timeout:-600}"
+}
+
+# _mac_ct_runner_after_install -- step f's restart, on the macOS node with the runner on and
+# its kubeconfig written. Returns 0 always: a CLI that does not list the flag is a skip (an
+# unknown flag from one that did is the backstop), any other failure is one warning, and a
+# restart that took place or may have is followed by the readiness gate again.
+_mac_ct_runner_after_install() {
+  local bin="${TRACEBLOC_CLI_BIN:-}" ns="${namespace:-}" dir kcfg out rc=0 why="the install's node restart"
+  _mac_ct_runner_host || return 0
+  if ! _mac_ct_runner_on; then log "${why}: skipped, $(_mac_ct_runner_off_why)."; return 0; fi
+  [[ -n "$ns" ]] || { log "${why}: skipped, this run has no namespace."; return 0; }
+  dir="$(_mac_ct_runner_dir)" || { log "${why}: skipped, the node's folder cannot be told."; return 0; }
+  kcfg="${dir}/kubeconfig"
+  [[ -f "$kcfg" ]] || { log "${why}: skipped, the runner has no kubeconfig at ${kcfg}."; return 0; }
+  if ! _mac_ct_runner_after_install_known "$bin"; then log "${why}: skipped, this tracebloc CLI does not list --after-install."; return 0; fi
+  info "Restarting your secure environment once; this can take as long as $(( TRACEBLOC_MAC_CT_AFTER_INSTALL_WAIT_S / 60 )) minutes."
+  out="$(TRACEBLOC_SKIP_TELEMETRY=1 _bounded "$(( TRACEBLOC_MAC_CT_AFTER_INSTALL_WAIT_S + TRACEBLOC_MAC_CT_AFTER_INSTALL_SLACK_S ))" "$bin" runner --after-install \
+    --kubeconfig "$kcfg" --namespace "$ns" --wait "${TRACEBLOC_MAC_CT_AFTER_INSTALL_WAIT_S}s" </dev/null 2>&1)" || rc=$?
+  log "${why}: ${bin} runner --after-install exited ${rc}: ${out}"
+  if [[ "$rc" -ne 0 ]]; then
+    if [[ "$out" == *"unknown flag: --after-install"* ]]; then log "${why}: skipped, this tracebloc CLI predates --after-install."; return 0; fi
+    warn "Your secure environment was not restarted (exit ${rc}); it may restart once by itself soon."
+  fi
+  _mac_ct_runner_after_restart_ready
+  return 0
 }

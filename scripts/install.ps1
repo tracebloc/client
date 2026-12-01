@@ -261,7 +261,7 @@ function Resolve-InstallRef {
 # to be three attempts 5 s apart, ~10 s in all, and a GitHub 500 on a release
 # asset one minute after the release was published outlasted that and failed a
 # fresh install. Only a failure a wait can cure is retried: no
-# answer (a timeout, a reset, DNS), 408, 429, or a 5xx; any other 4xx is the
+# answer (a timeout, a reset, DNS), 408, 429, a 5xx, or a code outside 100-599 (an edge fault); any other 4xx is the
 # server's answer and returns at once. Invoke-WebRequest throws on a status alone
 # only at 400 and above, so a thrown error that carries a lower status failed in
 # transport (the body cut after 200, a redirect whose target never answered) and
@@ -270,7 +270,7 @@ $script:DlDelays = @(5, 10, 20, 40)
 
 function Test-DownloadRetriable {
   param([int]$Code)
-  return ($Code -lt 400 -or $Code -eq 408 -or $Code -eq 429 -or ($Code -ge 500 -and $Code -le 599))
+  return (-not ($Code -ge 400 -and $Code -le 499) -or $Code -eq 408 -or $Code -eq 429)
 }
 
 # Fetch $Url to $Dest on the schedule above; $true = fetched, $false = not. Never

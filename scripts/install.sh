@@ -542,8 +542,8 @@ FILES=(
 # attempt, so ${#DL_DELAYS[@]}+1 attempts over ~75 s. It used to be three attempts 5 s apart in each
 # function, ~10 s in all, and a GitHub 500 on a sub-script one minute after a release was published
 # outlasted that and failed a fresh install at "Downloading". Only a failure that a wait can cure is
-# retried: no answer (000 — DNS, a refused connect), 408, 429, or a 5xx. A 4xx other than 408 and
-# 429 is the server's answer and returns at once.
+# retried: no answer (000 — DNS, a refused connect), 408, 429, a 5xx, or a code outside 100-599 (an edge
+# or proxy fault, seen as 618). A 4xx other than 408 and 429 is the server's answer and returns at once.
 #
 # The status is read only after curl has FAILED, and curl -f fails on a status
 # alone only at 400 and above (exit 22). So a failed curl that reports a lower
@@ -555,9 +555,9 @@ DL_DELAYS=(5 10 20 40)
 
 _dl_retriable() {
   case "$1" in
-    ""|000|408|429|5[0-9][0-9]) return 0 ;;
-    [123][0-9][0-9]) return 0 ;;   # below 400 the transfer failed, not the server
-    *) return 1 ;;
+    ""|000|408|429) return 0 ;;
+    4[0-9][0-9]) return 1 ;;       # the server's answer
+    *) return 0 ;;                 # 5xx; below 400 the transfer failed; and a code off the HTTP scale (an edge's 618) is a fault, not an answer
   esac
 }
 
