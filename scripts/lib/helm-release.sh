@@ -433,7 +433,11 @@ _reconcile_override_args() {
   _collector_set_args reuse "$1" "$2"
   _TB_RECONCILE_ARGS+=(${_TB_COLLECTOR_ARGS[@]+"${_TB_COLLECTOR_ARGS[@]}"})
   # The collector's edge id, from the account's client list; nothing when it cannot be read.
-  _edge_identity_set_args "$2" "${TRACEBLOC_CLIENT_ID:-}"
+  # The sanitized id this run holds: TB_CLIENT_ID (every path sets it, the interactive one
+  # alone), else the non-interactive TRACEBLOC_CLIENT_ID, as the fresh install's call does.
+  local _edge_cid="${TB_CLIENT_ID:-}"
+  [[ -n "$_edge_cid" ]] || _edge_cid="$(_sanitize_credential "${TRACEBLOC_CLIENT_ID:-}")"
+  _edge_identity_set_args "$2" "$_edge_cid"
   _TB_RECONCILE_ARGS+=(${_TB_IDENTITY_ARGS[@]+"${_TB_IDENTITY_ARGS[@]}"})
   # The local API rides the same reconcile, for the same reason: a release from before localApi
   # existed reuses the chart default, off, while the macOS node's publish (_mac_ct_ensure_node) has
