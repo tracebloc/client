@@ -500,11 +500,12 @@ $CorePassThroughVars = @('TRACEBLOC_INSTALL_REF', 'TRACEBLOC_ENV', 'TRACEBLOC_SK
 #     in (without it the client lands in 'tracebloc' whatever was set);
 #   - what each training run may use;
 #   - a forced reinstall;
-#   - the leftover-data guard's answer, and skipping that guard.
+#   - the leftover-data guard's answer, and skipping that guard;
+#   - the usage-records switch, which the client run writes into the chart's values.
 # Each other one is in $CoreSettingsReadOnHost or $CoreSettingsNotUsed. A Pester
 # case holds every name the header, the --help and settings.sh's resolution lines
 # name to one of the three.
-$CoreSettingVars = @('TRACEBLOC_NAMESPACE', 'TRACEBLOC_TRAINING_RESOURCES', 'TRACEBLOC_FORCE_REINSTALL', 'TRACEBLOC_LEFTOVER_ACTION', 'TRACEBLOC_SKIP_LEFTOVER_GUARD')
+$CoreSettingVars = @('TRACEBLOC_NAMESPACE', 'TRACEBLOC_TRAINING_RESOURCES', 'TRACEBLOC_FORCE_REINSTALL', 'TRACEBLOC_LEFTOVER_ACTION', 'TRACEBLOC_SKIP_LEFTOVER_GUARD', 'TRACEBLOC_REPORT_USAGE')
 $CorePassThroughVars += $CoreSettingVars
 
 # The settings the bootstrap reads on Windows itself, and does not carry:

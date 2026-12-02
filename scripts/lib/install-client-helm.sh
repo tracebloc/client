@@ -401,6 +401,10 @@ _client_helm_runtime_values() {
   proxy_env_yaml="$(_chart_proxy_env_yaml)"
   [[ -z "$proxy_env_yaml" ]] || log "Corporate proxy detected on host — propagating to client workloads via chart values."
   _tb_trace_on
+  # Usage records (tb_report_usage; validate_config refused any other value). On the
+  # clusterScope install written below, the chart also grants `get` on nodes/proxy.
+  local _tb_usage; _tb_usage="$(tb_report_usage)" || error "TRACEBLOC_REPORT_USAGE must be 1, true or yes, or 0, false or no (got '$report_usage')"
+  [[ -z "$_tb_usage" ]] || { report_usage_yaml=$'\n  TRACEBLOC_REPORT_USAGE: "1"'; log "Usage records on (TRACEBLOC_REPORT_USAGE): each training container's running time and CPU use is reported."; }
 
   # Private registry mirror: re-home every image onto TRACEBLOC_IMAGE_REGISTRY
   # for restricted-network / air-gapped installs. Empty when unset (values unchanged).
@@ -503,7 +507,7 @@ _client_helm_write_values() {
 # ============================================================
 
 env:
-$([ -n "$_tb_stage_resolved" ] && printf '  TRACEBLOC_ENV: "%s"\n' "$_tb_stage_resolved")${proxy_env_yaml}
+$([ -n "$_tb_stage_resolved" ] && printf '  TRACEBLOC_ENV: "%s"\n' "$_tb_stage_resolved")${proxy_env_yaml}${report_usage_yaml}
   # Training size: how much CPU/RAM each training run gets. Sized to this
   # machine at install — largest node minus ~1 CPU / 3 GiB platform overhead —
   # unless TRACEBLOC_TRAINING_RESOURCES is set or the installed release already
@@ -855,7 +859,7 @@ install_client_helm() {
   _client_helm_credentials
   local existing_id="" existing_ns=""
   _client_helm_one_client_guard
-  local gpu_val runtime_class="" device_type="" gpu_block="" proxy_env_yaml image_mirror_yaml
+  local gpu_val runtime_class="" device_type="" gpu_block="" proxy_env_yaml report_usage_yaml="" image_mirror_yaml
   _client_helm_runtime_values
   local training_size training_provenance
   _client_helm_training_fit

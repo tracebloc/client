@@ -58,6 +58,10 @@
 #    TRACEBLOC_EXAMPLE_TIMEOUT=15m  how long setting up the example use case may take
 #                                with no terminal attached (CI, automation); past it,
 #                                that step stops and the install still succeeds
+#    TRACEBLOC_REPORT_USAGE=1    report each training container's running time,
+#                                CPU use and hardware to tracebloc (1|true|yes;
+#                                default off). It also lets the client read CPU time
+#                                from the kubelet: `get` on nodes/proxy, cluster-wide
 #    TRACEBLOC_TRAINING_RESOURCES="cpu=4,memory=16Gi"  CPU/RAM each training run
 #                                may use (sized to the machine, else the contract
 #                                floor cpu=1,memory=2Gi; sets requests==limits)

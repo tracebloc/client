@@ -920,7 +920,7 @@ _summary_connected() {
     echo -e "  2. Ingest your own data"
     echo -e "     ${TB_CMD}tracebloc data ingest${RESET}"
     echo ""
-    echo -e "  3. Create a use case"
+    echo -e "  3. Create use case"
     echo -e "     ${TB_LINK}$(_dashboard_url 'use-cases?create=1')${RESET}"
     echo ""
     echo -e "  4. Invite peers"

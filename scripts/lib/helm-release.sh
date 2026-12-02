@@ -429,6 +429,17 @@ _reconcile_override_args() {
   # And whether k3s runs the pods confined: the chart's level must follow config.yaml.
   _selinux_set_args
   _TB_RECONCILE_ARGS+=(${_TB_SELINUX_ARGS[@]+"${_TB_SELINUX_ARGS[@]}"})
+  # Usage records ride the reconcile too: the values file is written only on a fresh install, so
+  # an adopt re-run that never forced the switch left TRACEBLOC_REPORT_USAGE=1 without effect.
+  # Force this run's explicit choice over the stored values: on for 1|true|yes, off for 0|false|no.
+  # Unset leaves what the release stored. A value the chart would refuse stops here, as on a fresh install.
+  local _tb_usage _usage_set=0
+  _tb_usage="$(tb_report_usage)" || error "TRACEBLOC_REPORT_USAGE must be 1, true or yes, or 0, false or no (got '${report_usage:-}')"
+  [[ -z "${report_usage//[[:space:]]/}" ]] || _usage_set=1
+  if [[ "$_usage_set" == 1 ]]; then
+    _TB_RECONCILE_ARGS+=(--set-string "env.TRACEBLOC_REPORT_USAGE=${_tb_usage:-0}")
+    [[ -z "$_tb_usage" ]] || log "Usage records on (TRACEBLOC_REPORT_USAGE): each training container's running time and CPU use is reported."
+  fi
   # The log Collector: the stored choice stands, else an opt-out of usage events.
   _collector_set_args reuse "$1" "$2"
   _TB_RECONCILE_ARGS+=(${_TB_COLLECTOR_ARGS[@]+"${_TB_COLLECTOR_ARGS[@]}"})

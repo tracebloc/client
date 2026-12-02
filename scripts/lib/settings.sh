@@ -244,6 +244,8 @@ TB_IGNORED_SETTINGS="TRACEBLOC_SERVERS TRACEBLOC_AGENTS TRACEBLOC_K3D_VERSION"
 # The leftover-data guard's non-interactive answer (cluster.sh): TRACEBLOC_LEFTOVER_ACTION
 # alone. --reuse-data / --wipe-data assign leftover_action after this, so a flag still wins.
 leftover_action="${TRACEBLOC_LEFTOVER_ACTION:-}"
+# Usage records (tb_report_usage): TRACEBLOC_REPORT_USAGE alone.
+report_usage="${TRACEBLOC_REPORT_USAGE:-}"
 # Local dataset storage model. node-local is the DEFAULT, superseding the
 # flag-gated prototype. (The flip is gated on a green node-local dev training run
 # on the dev environment; that sign-off is not asserted here.)
@@ -466,6 +468,20 @@ _tb_data_dir_said() {
   esac
 }
 
+# tb_report_usage — report_usage read as the chart's tracebloc.reportUsage reads it:
+# any case, ends trimmed. Prints 1 for 1|true|yes, nothing for unset or 0|false|no;
+# returns 1 for any other value, which the chart's schema refuses.
+tb_report_usage() {
+  local v
+  v="$(printf '%s' "${report_usage:-}" | tr '[:upper:]' '[:lower:]')"
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  case "$v" in
+    1|true|yes) printf '1' ;;
+    ''|0|false|no) ;;
+    *) return 1 ;;
+  esac
+}
+
 validate_config() {
   [[ -n "${HOME:-}" ]]  || error "\$HOME is not set — cannot determine user home directory"
   [[ -n "${USER:-}" ]]  || USER="$(whoami)" || error "Cannot determine current user"
@@ -514,5 +530,7 @@ validate_config() {
     esac
     HOST_DATASET_DIR="$rddir"
   fi
+  tb_report_usage >/dev/null \
+    || error "TRACEBLOC_REPORT_USAGE must be 1, true or yes to turn usage records on, or 0, false or no (got '$report_usage')"
   tb_say_ignored_settings
 }
