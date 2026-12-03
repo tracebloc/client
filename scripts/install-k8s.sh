@@ -185,6 +185,52 @@ main() {
   _main_steps_d_to_f
 }
 
+# unknown_flag_refusal ARG... -- the message for the first argument the installer does not
+# know, or nothing when every one is known. A mistyped flag
+# (`--wipe-dta`) used to be dropped with no word, so the run went on as if it had not been
+# typed. The nearest known flag is named when one is within two edits. Bash 3.2: no
+# associative arrays. The known set is the same in install.sh and install-k8s.sh, and
+# install-unknown-flag.bats holds the two equal.
+unknown_flag_refusal() {
+  local _plain="--force --reinstall --reuse-data --wipe-data --diagnose --help -h --print prepare-host --prepare-host"
+  local _a _name _k _best="" _bestd=99 _d
+  for _a in "$@"; do
+    case "$_a" in --data-dir=*) continue ;; esac
+    case " $_plain " in *" $_a "*) continue ;; esac
+    _name="${_a%%=*}"
+    for _k in $_plain --data-dir; do
+      _d="$(_flag_distance "$_name" "$_k")"
+      if [[ "$_d" -lt "$_bestd" ]]; then _bestd="$_d"; _best="$_k"; fi
+    done
+    if [[ "$_bestd" -le 2 ]]; then
+      [[ "$_best" == "--data-dir" ]] && _best="--data-dir=DIR"
+      printf 'Unknown flag %s. Did you mean %s? Nothing was installed. Run with --help to see the flags.' "$_a" "$_best"
+    else
+      printf 'Unknown flag %s. Nothing was installed. Run with --help to see the flags.' "$_a"
+    fi
+    return 0
+  done
+}
+
+# _flag_distance A B -- the edit distance of two short words (Levenshtein, two rows).
+_flag_distance() {
+  local _s="$1" _t="$2" _i _j _c _m=${#1} _n=${#2}
+  local _p=() _q=()
+  for ((_j = 0; _j <= _n; _j++)); do _p[_j]=$_j; done
+  for ((_i = 1; _i <= _m; _i++)); do
+    _q[0]=$_i
+    for ((_j = 1; _j <= _n; _j++)); do
+      _c=1; [[ "${_s:_i-1:1}" == "${_t:_j-1:1}" ]] && _c=0
+      _c=$((_p[_j-1] + _c))
+      [[ $((_p[_j] + 1)) -lt $_c ]] && _c=$((_p[_j] + 1))
+      [[ $((_q[_j-1] + 1)) -lt $_c ]] && _c=$((_q[_j-1] + 1))
+      _q[_j]=$_c
+    done
+    for ((_j = 0; _j <= _n; _j++)); do _p[_j]=${_q[_j]}; done
+  done
+  echo "${_p[_n]}"
+}
+
 # Before the run commits to installing: --help, --diagnose, the refusals, prepare-host.
 _main_dispatch() {
   [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && print_help
@@ -217,6 +263,14 @@ _main_dispatch() {
   # before setup_log_file writes anything; prepare-host below is refused there too.
   tb_substrate_resolve
   print_substrate_token
+
+  # An argument the installer does not know is refused before anything is read, written
+  # or installed, naming it and the nearest flag it does know: the two
+  # flag loops below only ever pick out what they know, so a typo reached the install as
+  # if it had not been typed.
+  local _unk
+  _unk="$(unknown_flag_refusal "$@")"
+  [[ -z "$_unk" ]] || { TB_EXIT_REFUSED=1; error "$_unk"; }
   refuse_unsupported_substrate
   refuse_unresolved_substrate
   # tracebloc's WSL distro runs only as the Windows installer runs it: native k3s, and one

@@ -365,6 +365,38 @@ function Invoke-WslEnable {
   return @{ State = 'ok'; ExitCode = $p.ExitCode; Detail = '' }
 }
 
+# Whether the CPU's virtualization is on in the firmware (Intel VT-x / AMD-V), which
+# WSL 2 needs to start its VM (#4002, a regression of #387). The Virtual
+# Machine Platform feature can read Enabled on a machine whose firmware has it off, so
+# the feature state says nothing about this. HypervisorPresent is read first: when
+# Hyper-V owns VT-x, VirtualizationFirmwareEnabled can read False on a machine that is
+# fine. Any one processor reporting True is on; only every processor reporting False,
+# with no hypervisor, is off. Anything this cannot read is cannot-tell, and cannot
+# tell is never "off": the installer carries on and WSL has its say.
+# Returns @{ State = on | off | cannot-tell; Why }.
+function Get-HostVirtualization {
+  try {
+    $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    if (@($cs | ForEach-Object { $_.HypervisorPresent }) -contains $true) {
+      return [pscustomobject]@{ State = 'on'; Why = 'a hypervisor is running' }
+    }
+  } catch {
+    # Not read: the processor's own flag below still can be.
+    $null = $_
+  }
+  try {
+    $cpus = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop)
+  } catch {
+    return [pscustomobject]@{ State = 'cannot-tell'; Why = "the processor's virtualization flag could not be read ($($_.Exception.Message))" }
+  }
+  $flags = @($cpus | ForEach-Object { $_.VirtualizationFirmwareEnabled })
+  if ($flags -contains $true) { return [pscustomobject]@{ State = 'on'; Why = 'virtualization is on in the firmware' } }
+  if ($flags.Count -gt 0 -and @($flags | Where-Object { $_ -ne $false }).Count -eq 0) {
+    return [pscustomobject]@{ State = 'off'; Why = 'no hypervisor is running and the firmware reports virtualization off' }
+  }
+  return [pscustomobject]@{ State = 'cannot-tell'; Why = 'the processor reported no virtualization flag' }
+}
+
 # 'ready', or 'restart' (a restart is needed first: the caller stops with the
 # reboot handoff code). Every other outcome throws its own named refusal.
 function Confirm-WslReady {
@@ -384,6 +416,18 @@ function Confirm-WslReady {
   if ($w.State -eq 'blocked') {
     Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue
     Stop-Setup -What "Your organisation's policy blocks WSL on this machine" -Next 'Ask your IT team to allow WSL and run this once as an administrator, then run the installer again:' -Command $cmd -Reason "Your organisation's device policy blocks WSL (wsl.exe) on this computer, so tracebloc cannot set up its Linux environment here. Ask your IT team to allow wsl.exe for your account, and to run this once in an administrator PowerShell: $cmd"
+  }
+
+  # Nothing is installed or enabled on a machine whose firmware has virtualization
+  # off: WSL 2 could not start its VM, and its own error would be all the user got.
+  # A ready WSL needs no check: it is running on virtualization that is on.
+  $virt = Get-HostVirtualization
+  if ($virt.State -eq 'off') {
+    Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue
+    Stop-Setup -What 'Virtualization is turned off on this computer' -Next "Turn on virtualization (Intel VT-x or AMD-V) in the computer's BIOS or UEFI menu.`
+To check, open Task Manager, then Performance, then CPU: it says whether Virtualization is Enabled.`
+A work or school PC may need your IT team to do this.`
+Then run the installer again:" -Reason "Virtualization is turned off in this computer's firmware ($($virt.Why)), so WSL 2 cannot start. Turn on Intel VT-x or AMD-V in the BIOS or UEFI menu (Task Manager > Performance > CPU shows Virtualization: Enabled once it is on), or ask your IT team to, then run the installer again."
   }
 
   # A second run: did the restart the last run asked for happen?

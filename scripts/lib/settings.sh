@@ -427,6 +427,83 @@ _tb_home_path() {
   printf '%s' "$dir"
 }
 
+# ── A TRACEBLOC_ name nothing reads ──────────────────────────────────────────
+# The installer reads each setting by name and never looks at the rest of the
+# environment, so a Client ID set under a misspelt name sat unread and the
+# install fell through to the browser sign-in. The names
+# it knows are the ones its own sources carry, so no list kept by hand can drift
+# from what the scripts read: every TRACEBLOC_ name in install.sh, install-k8s.sh and
+# scripts/lib/*.sh, the TRACEBLOC_ spelling of each TB_ tuning alias (written only
+# as TB_ above), and the names only a bootstrap reads: the curl-pipe install.sh
+# fetches install-k8s.sh and the libs without itself, so install.sh's own knobs
+# are listed here (installer-unknown-settings.bats holds the list to install.sh).
+TB_WINDOWS_ONLY_SETTINGS="TRACEBLOC_BRANCH TRACEBLOC_CLI_INSTALL_SHA256 TRACEBLOC_CLI_VERSION TRACEBLOC_DOCTOR_TIMEOUT TRACEBLOC_HOST_LOG TRACEBLOC_INSTALL_PREFIX TRACEBLOC_PESTER TRACEBLOC_REF TRACEBLOC_SOURCE_REPO TRACEBLOC_SOURCE_URL"
+# tb_known_setting_names -- one TRACEBLOC_ name per line, sorted, that this installer knows.
+tb_known_setting_names() {
+  local dir _legacy
+  dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || return 0
+  {
+    cat "$dir"/*.sh "$dir/../install.sh" "$dir/../install-k8s.sh" 2>/dev/null \
+      | grep -oE 'TRACEBLOC_[A-Z0-9_]+' || true
+    printf '%s\n' $TB_WINDOWS_ONLY_SETTINGS
+    for _legacy in "${tb_tuning_aliases[@]}"; do  # set-u-safe: a literal list, declared at the top of this file
+      tb_canonical_name "$_legacy"; printf '\n'
+    done
+  } | LC_ALL=C sort -u
+}
+# tb_nearest_setting_name NAME -- the known name closest to NAME (edit distance of
+# at most a quarter of its length, underscores ignored; a name typed short is the
+# shortest longer one it starts), or nothing. Reads the known names on stdin.
+tb_nearest_setting_name() {
+  LC_ALL=C awk -v want="$1" '
+    function norm(x) { gsub(/_/, "", x); return x }
+    function stem(x) { sub(/^TRACEBLOC/, "", x); return x }
+    function dist(a, b,   la, lb, i, j, c, d, prev, cur) {
+      la = length(a); lb = length(b)
+      for (j = 0; j <= lb; j++) prev[j] = j
+      for (i = 1; i <= la; i++) {
+        cur[0] = i
+        for (j = 1; j <= lb; j++) {
+          c = (substr(a, i, 1) == substr(b, j, 1)) ? 0 : 1
+          d = prev[j - 1] + c
+          if (prev[j] + 1 < d) d = prev[j] + 1
+          if (cur[j - 1] + 1 < d) d = cur[j - 1] + 1
+          cur[j] = d
+        }
+        for (j = 0; j <= lb; j++) prev[j] = cur[j]
+      }
+      return prev[lb]
+    }
+    BEGIN { w = norm(want); ws = stem(w); best = 1000 }
+    { n = norm($0)
+      # a name typed short ("..._PASS" for "..._PASSWORD") is the longer one; the
+      # floor counts what follows TRACEBLOC_, so TRACEBLOC_K starts nothing
+      d = (length(ws) >= 5 && index(n, w) == 1) ? 0 : dist(w, n)
+      if (d < best || (d == 0 && best == 0 && length(n) < length(pn))) { best = d; pick = $0; pn = n } }
+    END { if (pick != "" && best <= int(length(w) / 4)) print pick }
+  '
+}
+# tb_warn_unknown_settings -- one warning naming each TRACEBLOC_ variable in the
+# environment that no installer source reads, with the nearest name it does read.
+# A warning, not a refusal: the CLI, the chart and the Windows bootstrap share the
+# prefix, and a refusal would stop an install that was working. Blank is unset, as for
+# every setting. Runs in validate_config, before the credential stage.
+tb_warn_unknown_settings() {
+  local known n near
+  known="$(tb_known_setting_names)"
+  [[ -n "$known" ]] || return 0   # the sources could not be read: say nothing rather than everything
+  while IFS= read -r n; do
+    [[ -n "${!n:-}" ]] || continue
+    grep -qxF -- "$n" <<<"$known" && continue
+    near="$(printf '%s\n' "$known" | tb_nearest_setting_name "$n")"
+    if [[ -n "$near" ]]; then
+      warn "${n} is not a setting the installer reads, so it is ignored. Did you mean ${near}?"
+    else
+      warn "${n} is not a setting the installer reads, so it is ignored."
+    fi
+  done < <(compgen -e | grep -E '^TRACEBLOC_[A-Za-z0-9_]*$' | LC_ALL=C sort)
+}
+
 # tb_say_ignored_settings -- one warning for each setting of TB_IGNORED_SETTINGS
 # that is set (blank is unset, as for every TRACEBLOC_* setting).
 tb_say_ignored_settings() {
@@ -556,4 +633,5 @@ validate_config() {
   tb_report_usage >/dev/null \
     || error "TRACEBLOC_REPORT_USAGE must be 1, true or yes to turn usage records on, or 0, false or no (got '$report_usage')"
   tb_say_ignored_settings
+  tb_warn_unknown_settings
 }
