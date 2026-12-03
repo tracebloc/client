@@ -296,6 +296,21 @@ TB_K3S_IMAGE_ARM64_DIGEST="sha256:6d654de9f73e36a5a7879c051349a6f43a7941f3552a2f
 # setup-linux.sh::_fetch_kubectl holds the download to. No TRACEBLOC_* override, likewise.
 # shellcheck disable=SC2034  # consumed cross-file by setup-linux.sh
 TB_KUBECTL_SHA256_DARWIN_ARM64="1cf735c3d35ccfec28d0618784cb06a4614d2c42aade28b6be0eab76a2ffb623"
+# AMD's amdgpu-install package (facts.env AMDGPU_INSTALL_*): the release, the package
+# version and its sha256 per supported distribution, which gpu-amd.sh builds the URL
+# from and holds the download to. No TRACEBLOC_* override, for the same reason.
+# shellcheck disable=SC2034  # consumed cross-file by gpu-amd.sh
+TRACEBLOC_AMDGPU_INSTALL_VERSION="31.70"
+# shellcheck disable=SC2034  # consumed cross-file by gpu-amd.sh
+TRACEBLOC_AMDGPU_INSTALL_PKG_VERSION="31.70.317000-1"
+# shellcheck disable=SC2034  # consumed cross-file by gpu-amd.sh
+TRACEBLOC_AMDGPU_INSTALL_SHA256_UBUNTU_JAMMY="d7b6c4e524cbc44baade5d70ed5046fbe9347b057ffd2d3866e614992a748905"
+# shellcheck disable=SC2034  # consumed cross-file by gpu-amd.sh
+TRACEBLOC_AMDGPU_INSTALL_SHA256_UBUNTU_NOBLE="1f41127e0efaf7578b28d285c6e5dbe15b091d404ed092efe238ac77f1e4df5b"
+# shellcheck disable=SC2034  # consumed cross-file by gpu-amd.sh
+TRACEBLOC_AMDGPU_INSTALL_SHA256_RHEL_8="433c1577036282e21c752bdfde4446aeb271bae4a2e9180196feb6e72438f7fc"
+# shellcheck disable=SC2034  # consumed cross-file by gpu-amd.sh
+TRACEBLOC_AMDGPU_INSTALL_SHA256_RHEL_9="597898c62c3d67536c8b2c51b71db3f403b9d0d1ea2a784aeefaa4b14280853e"
 # Apple's `container` runtime for the macOS node: the release, the
 # package's digest and the Team ID that signs it (facts.env APPLE_CONTAINER_*, stamped
 # by check-facts.sh --write). Stamped here, not in mac-container.sh, for the reason the
@@ -331,14 +346,22 @@ TB_NVIDIA_DRIVER_FLOOR="580"
 TB_NVIDIA_DRIVER_HARD_FLOOR="580"
 # shellcheck disable=SC2034  # consumed cross-file by detect-gpu.sh
 TB_NVIDIA_COMPUTE_CAP_FLOOR="7.5"
-# Pinned default; ONLY the literal HELM_VERSION=latest resolves the newest Helm
-# release at install time (an empty value falls back to this pin, like
-# K8S_VERSION). The tarball is fetched directly from get.helm.sh and verified against
-# its published .sha256sum either way (setup-linux.sh) — helm's get-helm-3
-# script is NOT used: it floats on the mutable helm/helm@main and needs
-# openssl, which minimal cloud images don't ship.
+# The Helm release the installer puts on the host (facts.env HELM_VERSION). An empty
+# value falls back to this pin, like K8S_VERSION. setup-linux.sh holds the tarball to
+# the digests below and refuses any other release, "latest" included, before download.
 HELM_VERSION="${TRACEBLOC_HELM_VERSION:-}"
 HELM_VERSION="${HELM_VERSION:-v4.2.3}"
+# The release those digests were resolved for, a second stamp of HELM_VERSION that no
+# override reaches, and the sha256 of get.helm.sh's tarball per platform (facts.env
+# HELM_SHA256_*). No TRACEBLOC_* override, for the reason the k3s digests give.
+# shellcheck disable=SC2034  # consumed cross-file by setup-linux.sh
+TB_HELM_PIN_VERSION="v4.2.3"
+# shellcheck disable=SC2034  # consumed cross-file by setup-linux.sh
+TB_HELM_SHA256_LINUX_AMD64="e9b88b4ee95b18c706839c28d3a0220e5bc470e9cd9262410c90793c45ff8b7c"
+# shellcheck disable=SC2034  # consumed cross-file by setup-linux.sh
+TB_HELM_SHA256_LINUX_ARM64="21abd9354d39b2cd79a8d76be6912cd137a983cbf997193503fb8a6a6e2f2785"
+# shellcheck disable=SC2034  # consumed cross-file by setup-linux.sh
+TB_HELM_SHA256_DARWIN_ARM64="048ecf5ad3160f83d918f9fe945238d2132b079640f7b106175331c25f242c64"
 # The GPU training base image's footprint on a node, in GB (facts.env
 # PREPULL_PARENT_DISK_GB, measured; stamped by check-facts.sh --write): what
 # summary.sh's training prepull adds to the image store, which its disk rule weighs.

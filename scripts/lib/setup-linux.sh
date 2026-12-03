@@ -178,15 +178,15 @@ _set_tools_target() {
 # macOS path sets OS_DL=darwin so the SAME pinned/verified fetch honors the pins there too.
 _kubectl_url() { printf 'https://dl.k8s.io/release/%s/bin/%s/%s/kubectl' "$1" "${OS_DL:-linux}" "$2"; }
 
-# On a Mac, kubectl is held to settings.sh's pin (darwin/arm64 at the k3s pin's release),
-# never to a checksum from the same host; a Mac kubectl with no pin is refused unfetched.
+# kubectl is held to settings.sh's pin (darwin/arm64 at the k3s pin's release), never to
+# a checksum from the same host; a kubectl with no pin is refused unfetched. Linux needs
+# none: native k3s brings its own.
 _fetch_kubectl() {
   local ver="$1" arch="$2" url want=""
   url="$(_kubectl_url "$ver" "$arch")"
-  if [[ "${OS_DL:-linux}" == darwin ]]; then
-    [[ "$arch" == arm64 && "$ver" == "${TB_K3S_PIN_K8S_VERSION%%-k3s*}" ]] && want="${TB_KUBECTL_SHA256_DARWIN_ARM64:-}"
-    [[ -n "$want" ]] || error "This installer has no pinned checksum for kubectl ${ver} (macOS, ${arch}), so it cannot verify the download. Use the installer's own Kubernetes version and re-run."
-  fi
+  [[ "${OS_DL:-linux}/${arch}" == darwin/arm64 && "$ver" == "${TB_K3S_PIN_K8S_VERSION%%-k3s*}" ]] \
+    && want="${TB_KUBECTL_SHA256_DARWIN_ARM64:-}"
+  [[ -n "$want" ]] || error "This installer has no pinned checksum for kubectl ${ver} (${OS_DL:-linux}, ${arch}), so it cannot verify the download. Use the installer's own Kubernetes version and re-run."
   local tmpdir
   tmpdir="$(mktemp -d)"
   # A stall floor, not a hard --max-time: kubectl is a ~50 MB binary, and a hard
@@ -194,11 +194,6 @@ _fetch_kubectl() {
   # knows not to add its default deadline here (Bugbot).
   retry 3 5 curl_secure -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
     "$url" -o "${tmpdir}/kubectl"
-  if [[ -z "$want" ]]; then
-    retry 3 5 curl_secure -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
-      "${url}.sha256" -o "${tmpdir}/kubectl.sha256"
-    want="$(cat "${tmpdir}/kubectl.sha256")"
-  fi
   # Catch a truncated/blocked transfer as a TRANSFER failure before the checksum
   # misreports it as tampering. kubectl is ~50 MB; 20 MB is a safe floor.
   _assert_download_size "${tmpdir}/kubectl" 20000000 "kubectl" "$tmpdir"
@@ -214,30 +209,15 @@ _fetch_kubectl() {
   rm -rf "$tmpdir"
 }
 
-# install_kubectl [VERSION] -- with no VERSION, a kubectl already on PATH is kept and a
-# missing one is fetched at dl.k8s.io's stable release. With VERSION (the macOS node's
-# pinned kubectl, _mac_ct_install_macos), the copy in TRACEBLOC_TOOLS_DIR is kept only
-# when it is that release, and fetched at VERSION otherwise; another kubectl elsewhere on
-# PATH is left alone, and TRACEBLOC_TOOLS_DIR comes first on this process's PATH.
+# install_kubectl VERSION -- the macOS node's pinned kubectl (_mac_ct_install_macos). The
+# copy in TRACEBLOC_TOOLS_DIR is kept only when it is that release, and fetched at VERSION
+# otherwise; another kubectl elsewhere on PATH is left alone, and TRACEBLOC_TOOLS_DIR comes
+# first on this process's PATH. No VERSION is refused: there is no unpinned kubectl.
 install_kubectl() {
   local pin="${1:-}"
-  if [[ -n "$pin" ]]; then
-    if _kubectl_fetch_due "$pin"; then
-      KUBE_VER="$pin"
-      spin_cmd "Installing system tools…" _fetch_kubectl "$KUBE_VER" "$ARCH_DL"
-      log "kubectl $KUBE_VER installed."
-      tb_record_write binary kubectl "$TRACEBLOC_TOOLS_DIR/kubectl"
-    fi
-  elif _kubectl_fetch_due; then
-    # tail -1 + tr: retry's attempt notices go to STDOUT and, on a failed-then-
-    # successful fetch, concatenate into the capture — polluting the version and
-    # breaking the download URL. The endpoint body (the version) is the last line
-    # either way; on total failure the last line is retry's notice, which the tag
-    # regex below rejects → the honest error. Mirrors the Helm resolver in
-    # install_helm (Bugbot r3655543170).
-    KUBE_VER="$(retry 3 5 curl_secure -fsSL https://dl.k8s.io/release/stable.txt 2>/dev/null | tail -1 | tr -d '[:space:]')"
-    [[ "$KUBE_VER" =~ ^v[0-9][A-Za-z0-9._-]*$ ]] \
-      || error "Couldn't resolve the kubectl version from dl.k8s.io/release/stable.txt — check network connectivity to dl.k8s.io and re-run."
+  [[ -n "$pin" ]] || error "install_kubectl needs the pinned kubectl version; the installer has no unpinned kubectl."
+  if _kubectl_fetch_due "$pin"; then
+    KUBE_VER="$pin"
     spin_cmd "Installing system tools…" _fetch_kubectl "$KUBE_VER" "$ARCH_DL"
     log "kubectl $KUBE_VER installed."
     tb_record_write binary kubectl "$TRACEBLOC_TOOLS_DIR/kubectl"
@@ -248,11 +228,10 @@ install_kubectl() {
   assert_tool_runs --rm "$TRACEBLOC_TOOLS_DIR/kubectl" kubectl version --client
 }
 
-# _kubectl_fetch_due [VERSION] -- install_kubectl downloads kubectl: VERSION is not the
-# copy in TRACEBLOC_TOOLS_DIR, or, with no VERSION, no kubectl is on PATH.
+# _kubectl_fetch_due VERSION -- install_kubectl downloads kubectl: VERSION is not the
+# copy in TRACEBLOC_TOOLS_DIR.
 _kubectl_fetch_due() {
   local have=""
-  [[ -n "${1:-}" ]] || { ! has kubectl; return; }
   if [[ -x "$TRACEBLOC_TOOLS_DIR/kubectl" ]]; then
     have="$(_bounded 30 "$TRACEBLOC_TOOLS_DIR/kubectl" version --client 2>/dev/null </dev/null | sed -n 's/^Client Version: //p')" || have=""
   fi
@@ -344,17 +323,34 @@ _ensure_unpack_tools() {
 # _helm_url TAG ARCH -- the Helm release tarball's download.
 _helm_url() { printf 'https://get.helm.sh/helm-%s-%s-%s.tar.gz' "$1" "${OS_DL:-linux}" "$2"; }
 
-# _fetch_helm_release <tag> <arch> — download the Helm tarball for <tag> plus
-# its published .sha256sum from get.helm.sh, verify (FAIL-CLOSED), unpack, and
-# move the binary into TRACEBLOC_TOOLS_DIR. Runs under spin_cmd — no output of its own.
-# Direct download replaces helm's get-helm-3: that script floats on the MUTABLE
-# helm/helm@main (unpinned code executed on the host), needs openssl for its
-# checksum step (absent on minimal images), and its own fetches
-# are unbounded. sha256sum (coreutils) is present everywhere we run, get.helm.sh
-# is Helm's official release CDN, and the pin keeps installs deterministic.
+# _helm_pin TAG ARCH -- the sha256 settings.sh pins for Helm TAG's tarball on this OS
+# (OS_DL) and ARCH, or nothing: only the pinned release, on Linux amd64/arm64 and
+# Apple silicon, has one.
+_helm_pin() {
+  [[ "$1" == "${TB_HELM_PIN_VERSION:-}" ]] || return 0
+  case "${OS_DL:-linux}/$2" in
+    linux/amd64)  printf '%s' "${TB_HELM_SHA256_LINUX_AMD64:-}" ;;
+    linux/arm64)  printf '%s' "${TB_HELM_SHA256_LINUX_ARM64:-}" ;;
+    darwin/arm64) printf '%s' "${TB_HELM_SHA256_DARWIN_ARM64:-}" ;;
+  esac
+}
+
+# _helm_refuse_unpinned TAG ARCH -- stop before any download when Helm TAG has no pin.
+_helm_refuse_unpinned() {
+  [[ -n "$(_helm_pin "$1" "$2")" ]] && return 0
+  error "This installer has no pinned checksum for Helm ${1:-(none)} (${OS_DL:-linux}, ${2}), so it cannot verify the download. Unset TRACEBLOC_HELM_VERSION to use the installer's own Helm (${TB_HELM_PIN_VERSION:-}) and re-run."
+}
+
+# _fetch_helm_release <tag> <arch> — download the Helm tarball for <tag> from
+# get.helm.sh, verify it against settings.sh's pin (FAIL-CLOSED, never a checksum
+# from the same host), unpack, and move the binary into TRACEBLOC_TOOLS_DIR. Runs
+# under spin_cmd — no output of its own. helm's get-helm-3 is not used: it floats on
+# the mutable helm/helm@main and needs openssl, which minimal images lack.
 _fetch_helm_release() {
-  local tag="$1" arch="$2" tarball tmpdir url
+  local tag="$1" arch="$2" tarball tmpdir url want
   local os="${OS_DL:-linux}"   # linux by default; darwin on the macOS path
+  _helm_refuse_unpinned "$tag" "$arch"
+  want="$(_helm_pin "$tag" "$arch")"
   url="$(_helm_url "$tag" "$arch")"
   tarball="${url##*/}"
   tmpdir="$(mktemp -d)"
@@ -363,16 +359,10 @@ _fetch_helm_release() {
   # spin_cmd would otherwise spin forever.
   retry 3 5 curl_secure -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
     "$url" -o "${tmpdir}/${tarball}"
-  retry 3 5 curl_secure -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
-    "${url}.sha256sum" -o "${tmpdir}/${tarball}.sha256sum"
-  # The published file is "<sha256>  <tarball-name>" — pull the hash and verify the
-  # tarball with the portable checker (sha256sum on Linux, shasum on macOS).
-  local want
-  want="$(awk 'NR==1{print $1}' "${tmpdir}/${tarball}.sha256sum" 2>/dev/null)"
   # Transfer-vs-checksum distinction: the Helm tarball is ~17 MB; 5 MB floor
   # catches a truncated/blocked download before the checksum misreports tampering.
   _assert_download_size "${tmpdir}/${tarball}" 5000000 "Helm" "$tmpdir"
-  if [ -z "$want" ] || ! _verify_sha256 "$want" "${tmpdir}/${tarball}"; then
+  if ! _verify_sha256 "$want" "${tmpdir}/${tarball}"; then
     rm -rf "$tmpdir"
     error "System tool checksum verification failed"
   fi
@@ -409,48 +399,26 @@ _ensure_helm_executable() {
 _helm_fetch_due() { ! has helm; }
 
 # _helm_expect -- tell the live line about install_helm's download before it starts
-# (tb_live_expect), when there is one. HELM_VERSION=latest names its release only once
-# it is asked, so its size is unknown.
+# (tb_live_expect), when there is one: an unpinned Helm is refused, never fetched.
 _helm_expect() {
   tb_live_watching || return 0
   _helm_fetch_due || return 0
-  if [[ "${HELM_VERSION:-}" =~ ^v[0-9][A-Za-z0-9._-]*$ ]]; then
-    tb_live_expect "$(_helm_url "$HELM_VERSION" "$ARCH_DL")"
-  else
-    tb_live_expect ""
-  fi
+  [[ -n "$(_helm_pin "${HELM_VERSION:-}" "$ARCH_DL")" ]] || return 0
+  tb_live_expect "$(_helm_url "$HELM_VERSION" "$ARCH_DL")"
 }
 
 install_helm() {
   if _helm_fetch_due; then
-    # Pin the Helm release (HELM_VERSION, settings.sh) and fetch the tarball
-    # DIRECTLY from get.helm.sh, verified against its published .sha256sum —
-    # get-helm-3 is gone (see _fetch_helm_release). HELM_VERSION=latest resolves
-    # the newest release at install time via get.helm.sh/helm-latest-version and
-    # takes the same verified path; an empty value means the settings.sh pin. The
-    # tag lands in a URL path, so anything that isn't a plain release tag fails
-    # closed.
-    local _helm_tag="${HELM_VERSION:-}"
-    [[ "$_helm_tag" == "latest" ]] && _helm_tag=""
-    [[ -z "$_helm_tag" || "$_helm_tag" =~ ^v[0-9][A-Za-z0-9._-]*$ ]] \
-      || error "TRACEBLOC_HELM_VERSION must be a Helm release tag like v4.2.3, or 'latest' (got '${HELM_VERSION:-}')"
+    # Only the pinned release (HELM_VERSION, settings.sh) is installed, held to its
+    # sha256 (see _fetch_helm_release). Any other tag, "latest" included, is refused
+    # here, before the unpack tools or the download.
+    _helm_refuse_unpinned "${HELM_VERSION:-}" "$ARCH_DL"
 
     # Unpack needs tar + gzip — make sure of them BEFORE spending the download,
     # installing them ourselves when missing (Tier 0 skips system deps).
     _ensure_unpack_tools
 
-    if [ -z "$_helm_tag" ]; then
-      # tail -1: retry's attempt notices go to STDOUT and would concatenate into
-      # the capture on a failed-then-successful fetch; the endpoint's body is
-      # the last line either way (Bugbot r3). On total failure the last line is
-      # retry's notice, which the tag regex below rejects → the honest error.
-      _helm_tag="$(retry 3 5 curl_secure -fsSL --connect-timeout 15 --max-time 30 \
-        "https://get.helm.sh/helm-latest-version" 2>/dev/null | tail -1 | tr -d '[:space:]')" || _helm_tag=""
-      [[ "$_helm_tag" =~ ^v[0-9][A-Za-z0-9._-]*$ ]] \
-        || error "Couldn't resolve the latest Helm release tag — set TRACEBLOC_HELM_VERSION to a release tag (e.g. v4.2.3) and re-run."
-    fi
-
-    spin_cmd "Installing system tools…" _fetch_helm_release "$_helm_tag" "$ARCH_DL" \
+    spin_cmd "Installing system tools…" _fetch_helm_release "$HELM_VERSION" "$ARCH_DL" \
       || error "System tool installation failed. See the install log for details."
 
     if ! has helm; then

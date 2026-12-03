@@ -30,7 +30,7 @@
 #    TRACEBLOC_CLUSTER_NAME=myapp  default: tracebloc
 #    TRACEBLOC_NAMESPACE=myns    default: tracebloc  (k8s namespace + local label;
 #                                not prompted — the client is identified by its credentials)
-#    TRACEBLOC_HELM_VERSION=v4.2.3  default: v4.2.3  (Helm release tag; "latest" resolves at install time)
+#    TRACEBLOC_HELM_VERSION=v4.2.3  default: v4.2.3  (only the pinned release: any other tag is refused)
 #    TRACEBLOC_HOST_DATA_DIR=~/.tracebloc  default: ~/.tracebloc
 #    TRACEBLOC_STORAGE_MODE=hostpath  default: node-local
 #                                node-local (default) stores datasets on k3s local-path

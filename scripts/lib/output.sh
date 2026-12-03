@@ -323,7 +323,7 @@ Advanced settings (environment variables):
   TRACEBLOC_STORAGE_MODE      node-local (default) or hostpath
   TRACEBLOC_NAMESPACE         Secure environment name (default: tracebloc)
   TRACEBLOC_CLUSTER_NAME      Cluster name (default: tracebloc)
-  TRACEBLOC_HELM_VERSION      Helm release (default: v4.2.3)
+  TRACEBLOC_HELM_VERSION      Helm release (v4.2.3 only)
   TRACEBLOC_SKIP_EXAMPLE      Set to 1 to skip the example use case.
 
 Usage events:

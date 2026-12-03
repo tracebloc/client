@@ -2393,9 +2393,9 @@ autoUpgrade:
   # helm version, so behaviour cannot drift if upstream re-tags.
   #
   # THE SAME HELM THE INSTALLERS RUN. The tag is `scripts/spec/facts.env`
-  # HELM_VERSION without its `v` (the installers' default; an operator
-  # overrides it with TRACEBLOC_HELM_VERSION -- old name HELM_VERSION still
-  # works): the installers put that helm on the host, and
+  # HELM_VERSION without its `v` (the installers' pin, held to its sha256;
+  # TRACEBLOC_HELM_VERSION names no other release): the installers put that
+  # helm on the host, and
   # this image runs it for the hourly upgrade and the MySQL migration Job
   # (`TRACEBLOC_MYSQL_MIGRATION_HELM_IMAGE`, rendered beside the old
   # MYSQL_MIGRATION_HELM_IMAGE, copies `/usr/bin/helm` out of it). Helm 3's
