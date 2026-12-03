@@ -1380,6 +1380,61 @@ _pf_hw_summary_line() {
   [[ -z "$joined" ]] || success "$joined"
 }
 
+# _pf_tcp_holders PORT -- the TCP listeners on PORT, one "name" per line ("?" when
+# the process is not readable without root); nothing when the port is free or the
+# host has neither ss nor lsof. Injectable: the bats suite overrides it.
+_pf_tcp_holders() {
+  local port="$1" out
+  if has ss; then
+    out="$(ss -H -ltnp "sport = :${port}" 2>/dev/null)" || out=""
+    [[ -n "$out" ]] || return 0
+    printf '%s\n' "$out" | awk '{ n="?"; if (match($0, /users:\(\("[^"]+"/)) n=substr($0, RSTART+9, RLENGTH-10); print n }'
+  elif has lsof; then
+    out="$(lsof -nP -iTCP:"${port}" -sTCP:LISTEN -Fc 2>/dev/null)" || out=""
+    [[ -n "$out" ]] || return 0
+    printf '%s\n' "$out" | sed -n 's/^c//p'
+  fi
+}
+
+# _pf_own_k3s_up -- this installer's k3s is set up (its own files, not upstream's unit
+# any k3s writes) and running, by systemd's bounded word. The only proof of "ours"
+# left when the listener's name is unreadable (a re-run as a user, not root); a state
+# it cannot read is not "running".
+_pf_own_k3s_up() {
+  _native_k3s_files_here && _native_k3s_run_state >/dev/null
+}
+
+# _pf_k3s_ports -- native k3s binds 6443 (API) and 10250 (kubelet). Another Kubernetes
+# on the host (kubeadm, microk8s, kind with host ports, an old k3s) holding either one
+# makes k3s fail to start with its own error, so refuse here by port and process. A
+# holder named k3s* with this installer's files present is this install's own k3s (a
+# re-run), never a refusal; an unreadable holder is too while that k3s is running.
+# Linux only; with no way to read listeners it passes.
+_pf_k3s_ports() {
+  [[ "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "k3s" && "$OS" == "Linux" ]] || return 0
+  local port holder held=0 names own
+  for port in 6443 10250; do
+    names=""; own=1
+    while IFS= read -r holder; do
+      [[ -n "$holder" ]] || continue
+      case "$holder" in
+        k3s*) _native_k3s_files_here || own=0 ;;
+        '?')  _pf_own_k3s_up || own=0 ;;
+        *)    own=0 ;;
+      esac
+      case ",${names}," in *",${holder},"*) ;; *) names="${names:+$names, }$holder" ;; esac
+    done < <(_pf_tcp_holders "$port")
+    [[ -n "$names" && "$own" -eq 0 ]] || continue
+    held=$(( held + 1 ))
+    PF_HARD_FAIL=$(( ${PF_HARD_FAIL:-0} + 1 ))
+    if [[ "$names" == "?" ]]; then names="a process this user cannot read (run as root to see its name)"; fi
+    _pf_fail_line "Port ${port} is already in use by ${names}, and Kubernetes needs it free."
+  done
+  [[ "$held" -gt 0 ]] || { _pf_ok "Ports 6443 and 10250 are free"; return 0; }
+  hint "Another Kubernetes (kubeadm, microk8s, kind, an older k3s) is probably running on this machine. Stop it, or install on a different machine, then run the installer again."
+  return 0
+}
+
 # ── Orchestrator ─────────────────────────────────────────────────────────────
 run_preflight() {
   if [[ -n "${TRACEBLOC_SKIP_PREFLIGHT:-}" ]]; then
@@ -1398,6 +1453,7 @@ run_preflight() {
   _pf_cpu          || true
   _pf_memory       || true
   _pf_disk         || true
+  _pf_k3s_ports    || true
   # The machine and its combined hardware line, less any field that failed: only when
   # every failure so far has its person's line, so no ✔ contradicts a ✖ printed above.
   local p

@@ -262,8 +262,13 @@
                       "description": "memory for both requests and limits (Kubernetes quantity)."
                     }
                   }
+                },
+                "runtimeClassName": {
+                  "type": "string",
+                  "description": "RuntimeClass the NVIDIA device plugin pod runs under while the plugin is enabled. Empty means none."
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "amd": {
               "type": "object",
@@ -304,11 +309,14 @@
                     }
                   }
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "appleGpuRunner": {
       "type": "object",
@@ -374,7 +382,8 @@
           "type": "object",
           "additionalProperties": true
         }
-      }
+      },
+      "additionalProperties": false
     },
     "hostPath": {
       "type": "object",
@@ -397,7 +406,8 @@
           "pattern": "^/",
           "description": "Base host path for the DATASET (shared-images) PV ONLY. Unset (or null), it is hostPath.root, so datasets stay local alongside mysql/logs; the installer sets it (to the mount's own path) when a customer network (NFS) dataset mount is provided via TRACEBLOC_HOST_DATASET_DIR. mysql + logs PV paths always stay on hostPath.root. The chart appends /<release>/data. Any value other than hostPath.root ALSO adds a read-only resource-monitor host mount of this path, so the cockpit's Storage meter measures the relocated dataset filesystem alongside the node root rather than only the disk the datasets are not on; the collector de-duplicates by backing device, so a path sharing a disk with resourceMonitor.hostStoragePath is counted once. Must be absolute: a relative path renders PV and DaemonSet hostPaths the API server rejects late (`hostPath.path: Invalid value: must be an absolute path`), away from the values file that caused it."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "jobData": {
       "type": "object",
@@ -407,7 +417,8 @@
           "pattern": "^(/.*)?$",
           "description": "The macOS node's job-data folder: a folder on the Mac, the user's own at mode 0700, which the node mounts at its own path. Set, the dataset, logs and resume claims are PVs on <path>/<release>/{data,logs,resume}, while MySQL's claim stays on the storage class. Empty: off. The installer sets it; it cannot be combined with hostPath.enabled. Must be absolute when set."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "singleNode": {
       "type": [
@@ -473,7 +484,8 @@
           "pattern": "^[0-9]+(Gi|Mi|Ti)$",
           "description": "Storage size for shared data PVC"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "pvcAccessMode": {
       "type": "string",
@@ -530,9 +542,15 @@
               "minLength": 1,
               "description": "Name of the namespace that hosts node-level agents. Must exist before install if create is false."
             }
-          }
+          },
+          "additionalProperties": false
+        },
+        "metricsServerPreflight": {
+          "type": "boolean",
+          "description": "Set false to skip the metrics.k8s.io APIService preflight when the resource monitor is enabled (for a caller whose RBAC cannot read apiservices). Default true."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "openshift": {
       "type": "object",
@@ -544,9 +562,11 @@
               "type": "boolean",
               "description": "Create SecurityContextConstraints for resource monitor"
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "selinux": {
       "type": "object",
@@ -612,9 +632,11 @@
             "enforceVersion": {
               "type": "string"
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "networkPolicy": {
       "type": "object",
@@ -680,9 +702,11 @@
                 "minItems": 1
               }
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "egressReachabilityCheck": {
       "type": "object",
@@ -693,7 +717,8 @@
           "default": true,
           "description": "Render the backend-reachability helm test hook Job. A test hook never affects install/upgrade."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "perExperimentDbCreds": {
       "type": [
@@ -957,10 +982,12 @@
                 },
                 "description": "Table-name prefixes this SA may ingest into. [\"*\"] = any table."
               }
-            }
+            },
+            "additionalProperties": false
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "podTokenSigningSecret": {
       "type": "string",
@@ -1040,11 +1067,14 @@
                   ],
                   "default": "IfNotPresent"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "egressProxy": {
       "type": "object",
@@ -1095,7 +1125,8 @@
               "description": "The `<repository>:<tag>` this block's `digest` was resolved for (registry excluded). The digest is rendered ONLY when this equals the repository:tag the site renders; otherwise it is DROPPED -- the site renders repository:tag and NOTES names it -- because a digest applied to another image does not pull, or pulls something other than the image named. EMPTY: the chart's own digest is deemed resolved for the chart's own repository:tag (so overriding `repository` or `tag` alone drops it), and a digest you set yourself is deemed resolved for the image you set beside it (always honoured). Set it to keep the chart's digest on a mirror that serves the SAME bytes under another repository path.",
               "default": ""
             }
-          }
+          },
+          "additionalProperties": false
         },
         "allowlistByEnv": {
           "type": "object",
@@ -1147,7 +1178,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -1160,11 +1192,14 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "restrictedDns": {
       "type": "object",
@@ -1253,7 +1288,8 @@
               "description": "The `<repository>:<tag>` this block's `digest` was resolved for (registry excluded). The digest is rendered ONLY when this equals the repository:tag the site renders; otherwise it is DROPPED -- the site renders repository:tag and NOTES names it -- because a digest applied to another image does not pull, or pulls something other than the image named. EMPTY: the chart's own digest is deemed resolved for the chart's own repository:tag (so overriding `repository` or `tag` alone drops it), and a digest you set yourself is deemed resolved for the image you set beside it (always honoured). Set it to keep the chart's digest on a mirror that serves the SAME bytes under another repository path.",
               "default": ""
             }
-          }
+          },
+          "additionalProperties": false
         },
         "resources": {
           "type": "object",
@@ -1269,7 +1305,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -1282,11 +1319,14 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "images": {
       "type": "object",
@@ -1310,7 +1350,8 @@
               "pattern": "^([A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)?$",
               "description": "The registry `digest` was resolved on -- a bare host (optional :port and /path), spelled exactly as images.traceblocRegistry or global.imageRegistry would be. A pin is rendered ONLY when this equals the registry the release pulls from (global.imageRegistry, else images.traceblocRegistry, else the chart default): a digest names bytes on the registry it was resolved on, and another registry may never have held them. Otherwise the pin is IGNORED -- the jobs-manager renders the channel tag, image-refresh re-pins it from the live registry, and NOTES prints a warning naming the image and both registries; the render never fails on it. EMPTY with a non-empty `digest` is the legacy rule: the pin is deemed resolved on docker.io (the only registry these images were pulled from before this key existed), so it is honoured only with images.traceblocRegistry=docker.io and ignored at the ghcr.io default."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "podsMonitor": {
           "type": "object",
@@ -1325,7 +1366,8 @@
               "pattern": "^([A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)?$",
               "description": "The registry `digest` was resolved on -- a bare host (optional :port and /path), spelled exactly as images.traceblocRegistry or global.imageRegistry would be. A pin is rendered ONLY when this equals the registry the release pulls from (global.imageRegistry, else images.traceblocRegistry, else the chart default): a digest names bytes on the registry it was resolved on, and another registry may never have held them. Otherwise the pin is IGNORED -- the pods-monitor container renders the channel tag, image-refresh re-pins it from the live registry, and NOTES prints a warning naming the image and both registries; the render never fails on it. EMPTY with a non-empty `digest` is the legacy rule: the pin is deemed resolved on docker.io (the only registry these images were pulled from before this key existed), so it is honoured only with images.traceblocRegistry=docker.io and ignored at the ghcr.io default."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "resourceMonitor": {
           "type": "object",
@@ -1340,7 +1382,8 @@
               "pattern": "^([A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)?$",
               "description": "The registry `digest` was resolved on -- a bare host (optional :port and /path), spelled exactly as images.traceblocRegistry or global.imageRegistry would be. A pin is rendered ONLY when this equals the registry the release pulls from (global.imageRegistry, else images.traceblocRegistry, else the chart default): a digest names bytes on the registry it was resolved on, and another registry may never have held them. Otherwise the pin is IGNORED -- the resource-monitor DaemonSet renders the channel tag, image-refresh re-pins it from the live registry, and NOTES prints a warning naming the image and both registries; the render never fails on it. EMPTY with a non-empty `digest` is the legacy rule: the pin is deemed resolved on docker.io (the only registry these images were pulled from before this key existed), so it is honoured only with images.traceblocRegistry=docker.io and ignored at the ghcr.io default."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "requestsProxy": {
           "type": "object",
@@ -1355,7 +1398,8 @@
               "pattern": "^([A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)?$",
               "description": "The registry `digest` was resolved on -- a bare host (optional :port and /path), spelled exactly as images.traceblocRegistry or global.imageRegistry would be. A pin is rendered ONLY when this equals the registry the release pulls from (global.imageRegistry, else images.traceblocRegistry, else the chart default): a digest names bytes on the registry it was resolved on, and another registry may never have held them. Otherwise the pin is IGNORED -- the requests-proxy renders the channel tag, image-refresh re-pins it from the live registry, and NOTES prints a warning naming the image and both registries; the render never fails on it. EMPTY with a non-empty `digest` is the legacy rule: the pin is deemed resolved on docker.io (the only registry these images were pulled from before this key existed), so it is honoured only with images.traceblocRegistry=docker.io and ignored at the ghcr.io default."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "ingestor": {
           "type": "object",
@@ -1470,7 +1514,8 @@
               "pattern": "^(sha256:[a-f0-9]{64})?$",
               "description": "Optional explicit per-secure-environment pin (sha256:<64 hex>). Empty (default) = let prodPin/CLIENT_ENV decide. When set it wins over `prodDigestServiceDb` and over `prodPin: false` in ANY environment, and every ingestion Job runs this exact image with imagePullPolicy=IfNotPresent (reproducibility). Must be a multi-arch index. Surfaces as INGESTOR_IMAGE_DIGEST."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "mysqlClient": {
           "type": "object",
@@ -1495,11 +1540,15 @@
               "pattern": "^([A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)?$",
               "description": "The registry `digest` was resolved on -- a bare host (optional :port and /path), spelled exactly as images.traceblocRegistry or global.imageRegistry would be. Identical contract to images.jobsManager.digestRegistry: the pin is rendered ONLY when this equals the registry the release pulls from, and is IGNORED otherwise, in which case the Deployment renders `repository:tag` -- which both ghcr.io and the retained, frozen Docker Hub namespace serve. EMPTY with a non-empty `digest` is the legacy rule (deemed resolved on docker.io), so this is set explicitly to ghcr.io at D1 step 6: left empty, the pin would be ignored at the ghcr.io default and every secure environment would silently fall back to the floating tag."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "busybox": {
           "type": "object",
           "properties": {
+            "registry": {
+              "type": "string"
+            },
             "tag": {
               "type": "string",
               "not": {
@@ -1515,8 +1564,12 @@
               "pattern": "^([a-z0-9]+([._/-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$",
               "description": "The `<repository>:<tag>` this block's `digest` was resolved for (registry excluded). The digest is rendered ONLY when this equals the repository:tag the site renders; otherwise it is DROPPED -- the site renders repository:tag and NOTES names it -- because a digest applied to another image does not pull, or pulls something other than the image named. EMPTY: the chart's own digest is deemed resolved for the chart's own repository:tag (so overriding `repository` or `tag` alone drops it), and a digest you set yourself is deemed resolved for the image you set beside it (always honoured). Set it to keep the chart's digest on a mirror that serves the SAME bytes under another repository path.",
               "default": ""
+            },
+            "repository": {
+              "type": "string"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "training": {
           "type": "object",
@@ -1650,7 +1703,8 @@
           "pattern": "^([A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)?$",
           "description": "The registry images.prodDigests was resolved on -- a bare host, spelled exactly as images.traceblocRegistry or global.imageRegistry would be. The stamp refuses a record resolved on any other registry. The map is honoured ONLY when this equals the registry this release pulls from (tracebloc.tbRegistry); empty is honoured nowhere. A mirror that holds the exact digests adopts the map by setting this to its own host."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "resources": {
       "type": "object",
@@ -1670,7 +1724,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -1684,9 +1739,11 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "jobsManager": {
           "type": "object",
@@ -1702,7 +1759,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -1715,9 +1773,11 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "podsMonitor": {
           "type": "object",
@@ -1733,7 +1793,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -1746,9 +1807,11 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "requestsProxy": {
           "type": "object",
@@ -1764,7 +1827,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -1777,11 +1841,14 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "priorityClass": {
       "type": "object",
@@ -1823,7 +1890,8 @@
             }
           }
         }
-      ]
+      ],
+      "additionalProperties": false
     },
     "podDisruptionBudget": {
       "type": "object",
@@ -1840,7 +1908,8 @@
               "default": null,
               "description": "null (default) = auto: render on multi-node CSI (hostPath.enabled=false), skip on single-node/bare-metal (hostPath.enabled=true). true = force render, false = never render."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "jobsManager": {
           "type": "object",
@@ -1853,9 +1922,11 @@
               "default": null,
               "description": "null (default) = auto: render on multi-node CSI (hostPath.enabled=false), skip on single-node/bare-metal (hostPath.enabled=true). true = force render, false = never render."
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "clientId": {
       "type": "string",
@@ -2004,7 +2075,8 @@
                 "Never"
               ]
             }
-          }
+          },
+          "additionalProperties": false
         },
         "resources": {
           "type": "object",
@@ -2020,7 +2092,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -2033,11 +2106,64 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
+        },
+        "cosign": {
+          "type": "object",
+          "description": "The cosign image the auto-upgrade job verifies the chart signature with. Same pin and re-homing rules as autoUpgrade.image.",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "registry": {
+                  "type": "string",
+                  "description": "Registry this image is pulled from. `global.imageRegistry` still wins over it, so an air-gapped mirror re-homes the image exactly as before.",
+                  "default": "docker.io"
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1,
+                  "not": {
+                    "const": "latest"
+                  },
+                  "description": "Pin the helm version. `latest` is rejected — auto-upgrade behaviour must not drift."
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^(sha256:[a-f0-9]{64})?$",
+                  "description": "Pin by manifest digest. Empty means pull by tag. When set it is authoritative and `tag` is only readability.",
+                  "default": ""
+                },
+                "digestFor": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]+([._/-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$",
+                  "description": "The `<repository>:<tag>` this block's `digest` was resolved for (registry excluded). The digest is rendered ONLY when this equals the repository:tag the site renders; otherwise it is DROPPED -- the site renders repository:tag and NOTES names it -- because a digest applied to another image does not pull, or pulls something other than the image named. EMPTY: the chart's own digest is deemed resolved for the chart's own repository:tag (so overriding `repository` or `tag` alone drops it), and a digest you set yourself is deemed resolved for the image you set beside it (always honoured). Set it to keep the chart's digest on a mirror that serves the SAME bytes under another repository path.",
+                  "default": ""
+                },
+                "pullPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "imageRefresh": {
       "type": "object",
@@ -2160,7 +2286,8 @@
                 "Never"
               ]
             }
-          }
+          },
+          "additionalProperties": false
         },
         "resources": {
           "type": "object",
@@ -2176,7 +2303,8 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "limits": {
               "type": "object",
@@ -2189,11 +2317,19 @@
                   "type": "string",
                   "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
+        },
+        "maxSkipTicks": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many consecutive refresh ticks may be skipped (deferred, or blocked on a running training) before one proceeds. The template defaults to 8 when unset."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "dockerRegistry": {
       "type": [
@@ -2261,10 +2397,14 @@
             ]
           }
         }
-      ]
+      ],
+      "additionalProperties": false
     },
     "serviceDbAccountsByEnv": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "DEPRECATED and ignored: service DB accounts are always on in every environment (see serviceDbAccounts). Accepted only so a release that stored it still renders; an entry set to false is ignored and NOTES.txt names it.",
       "additionalProperties": {
         "type": "boolean"
@@ -2335,7 +2475,8 @@
               "description": "The `<repository>:<tag>` this block's `digest` was resolved for (registry excluded). The digest is rendered ONLY when this equals the repository:tag the site renders; otherwise it is DROPPED -- the site renders repository:tag and NOTES names it -- because a digest applied to another image does not pull, or pulls something other than the image named. EMPTY: the chart's own digest is deemed resolved for the chart's own repository:tag (so overriding `repository` or `tag` alone drops it), and a digest you set yourself is deemed resolved for the image you set beside it (always honoured). Set it to keep the chart's digest on a mirror that serves the SAME bytes under another repository path.",
               "default": ""
             }
-          }
+          },
+          "additionalProperties": false
         },
         "resources": {
           "type": "object"
@@ -2377,7 +2518,8 @@
               "pattern": "^[A-Za-z0-9_.:-]{0,64}$",
               "description": "The account id the edge belongs to, as a string. A bare token, so it cannot break out of the OTTL string it is rendered into."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "tokenSecret": {
           "type": "object",
@@ -2390,7 +2532,8 @@
               "type": "string",
               "minLength": 1
             }
-          }
+          },
+          "additionalProperties": false
         },
         "buffer": {
           "type": "object",
@@ -2405,14 +2548,16 @@
               "default": false,
               "description": "false = drop-newest, per D7's 2026-08-20 amendment. true stalls the pipeline and relocates loss to kubelet rotation, uncounted."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "retryMaxElapsedTime": {
           "type": "integer",
           "minimum": 0,
           "description": "0 = retry forever, so the byte cap is the ONLY bound. Any positive value silently overrides it."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "egressGate": {
       "type": "object",
@@ -2447,7 +2592,8 @@
                       "type": "string",
                       "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 },
                 "limits": {
                   "type": "object",
@@ -2460,13 +2606,27 @@
                       "type": "string",
                       "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$"
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "global": {
+      "type": "object",
+      "description": "Helm's cross-chart `global` values; the chart reads global.imageRegistry.",
+      "properties": {
+        "imageRegistry": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "definitions": {
@@ -2477,5 +2637,6 @@
       ],
       "description": "The training-image arch domain: the engine builds exactly Dockerfile.task.cpu and Dockerfile.task.gpu. ONE declaration, read by both images.training.digests and images.training.parents, so the two cannot disagree on which arches exist."
     }
-  }
+  },
+  "additionalProperties": false
 }
