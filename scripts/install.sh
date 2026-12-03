@@ -877,7 +877,7 @@ _signature_verified() {
 
 # _cosign ARG... -- $COSIGN_BIN with sigstore's TUF cache inside this run's $TMPDIR.
 # cosign keeps the TUF root it verifies with under $TUF_ROOT, else under
-# $HOME/.sigstore/root (v2.4.1, the pin below, and v3 alike, measured), and nothing
+# $HOME/.sigstore/root (v2.4.1 and v3 alike, measured), and nothing
 # removed that folder: every install left ~/.sigstore behind (measured live). TUF_ROOT is set for this one process only, never exported, so the
 # user's own ~/.sigstore and their own TUF_ROOT are neither read nor written, and the
 # cache goes with $TMPDIR on exit. A ~/.sigstore an earlier install left stays: it
@@ -889,7 +889,7 @@ _cosign() { TUF_ROOT="$TMPDIR/sigstore-root" "$COSIGN_BIN" "$@"; }
 # release and verify it against its published checksums before use (a cosign we
 # can't vouch for is no better than no cosign).
 COSIGN_BIN=""
-COSIGN_VERSION="v2.4.1"   # keep in lockstep with cli release.yml's cosign-installer pin
+COSIGN_VERSION="v2.6.5"   # keep in lockstep with cli release.yml's cosign-installer pin
 ensure_cosign() {
   if command -v cosign >/dev/null 2>&1; then
     COSIGN_BIN="cosign"
@@ -935,7 +935,7 @@ ensure_cosign() {
   # The website shim (tracebloc.io/i.sh) has usually just fetched and digest-checked
   # this same pinned build to verify THIS script, into its own temp dir, which is
   # not on PATH. TRACEBLOC_COSIGN hands that path down so it is not downloaded a
-  # second time (~110 MB). It is used only when it IS the pinned
+  # second time (~135 MB). It is used only when it IS the pinned
   # build for this OS/arch -- the same checksum a fresh download must match -- so
   # any other file there costs one warning and the download below, never trust.
   if [[ -n "${TRACEBLOC_COSIGN:-}" ]]; then

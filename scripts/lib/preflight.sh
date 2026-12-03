@@ -1219,10 +1219,11 @@ _pf_connectivity() {
       [[ "${ff#*|}" != tls ]] || tls_n=$(( tls_n + 1 ))
     done
     # A person reads one line per cause: a network whose certificate this machine does not
-    # trust (every host failed, each on TLS: the network is up), no connection at all, the
+    # trust (every FAILED host failed on TLS, whether or not other hosts answered: a
+    # TLS-inspecting proxy often passes GitHub through uninspected), no connection at all, the
     # hosts this network blocks, or the hosts that never answered. A timeout cannot tell
     # offline from blocked, so it is never named either. Each remedy covers its ✖ lines.
-    if [[ "${#fails[@]}" -eq "${#criticals[@]}" && "$tls_n" -eq "${#fails[@]}" ]]; then
+    if [[ "$tls_n" -eq "${#fails[@]}" ]]; then
       all_tls=1
       _pf_say _pf_fail_line "This network's certificate isn't trusted"
       _pf_next "Point CURL_CA_BUNDLE at your company's certificate file, then run the installer again:" "${#fails[@]}"

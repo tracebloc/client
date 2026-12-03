@@ -72,7 +72,7 @@ $WslMinWindowsBuild = 22000
 
 # Keep in lockstep with install.sh COSIGN_VERSION and cli release.yml's
 # cosign-installer pin.
-$CosignVersion = "v2.4.1"
+$CosignVersion = "v2.6.5"
 
 # Who may SIGN the manifest -- deliberately a DIFFERENT constant from where it is
 # DOWNLOADED ($repoRaw / $repoRel in Invoke-Bootstrap). Customers fetch from the
@@ -525,7 +525,7 @@ function Resolve-Cosign {
   # Set expectations BEFORE the big fetch: this is the bootstrap's one large
   # download, and during v1.9.7-rc.1 FR a healthy install got killed as
   # "frozen" in exactly this window. The size is cosign-windows-amd64.exe's
-  # at the pin: 186,998,456 bytes (it said ~17 MB).
+  # at the pin: 192,825,222 bytes (it said ~17 MB).
   Log "cosign not found -- downloading pinned cosign $CosignVersion (~180 MB) to verify the manifest."
   Show-Live -Keep "Downloading what checks tracebloc's signature (180 MB, a few minutes on a slow network)..."
   $sw = [System.Diagnostics.Stopwatch]::StartNew()

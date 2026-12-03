@@ -206,7 +206,7 @@ workflow, both already trusted by the CLI's verification path.
 job (runs on `release: published`, same trigger as the chart publish) that:
 
 1. Checks out the **released tag** (`github.event.release.tag_name`).
-2. Installs cosign (`sigstore/cosign-installer`, pinned `v2.4.1`).
+2. Installs cosign (`sigstore/cosign-installer`, pinned `v2.6.5`).
 3. Runs `tooling/gen-manifest.sh` to generate `manifest.sha256` from the
    exact `FILES` the bootstrap fetches — the script cross-checks the two `FILES`
    lists and fails on drift, so a sub-script can never ship unlisted.

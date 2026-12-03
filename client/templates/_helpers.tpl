@@ -1262,9 +1262,9 @@ autoUpgrade.image:
 autoUpgrade.cosign.image:
   registry: ghcr.io
   repository: sigstore/cosign/cosign
-  tag: "v2.4.1-dev"
-  digest: "sha256:a1bb112f1758703aa1d222bf30b9655d04cf196c0b7feaf3479d1222c2283590"
-  digestFor: "sigstore/cosign/cosign:v2.4.1-dev"
+  tag: "v2.6.5-dev"
+  digest: "sha256:76029a0246bcfde96caa72469a62a1094f6e0978dc3f537f5cafd4c5f6c6a417"
+  digestFor: "sigstore/cosign/cosign:v2.6.5-dev"
 imageRefresh.image:
   registry: docker.io
   repository: alpine/k8s
