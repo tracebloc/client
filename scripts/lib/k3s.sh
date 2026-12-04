@@ -728,6 +728,14 @@ _native_k3s_ensure_firewall_tool() {
   if tb_root_planning; then TRACEBLOC_K3S_FW_PLANNED=nft; fi
 }
 
+# _native_k3s_repo_kernel PM -- the kernel version the repos serve now, or nothing. Read-only; a test seam.
+_native_k3s_repo_kernel() {
+  local out
+  out="$(_bounded 60 "$1" -q repoquery --latest-limit=1 --qf '%{version}-%{release}.%{arch}' kernel-core 2>/dev/null)" || out=""
+  [[ -n "$out" ]] && printf '%s\n' "${out%%$'\n'*}"
+  return 0
+}
+
 # _native_k3s_ensure_bridge_module -- k3s loads br_netfilter itself at every start,
 # before the CNI bridge comes up, and sets net.bridge.bridge-nf-call-ip{,6}tables once
 # it is loaded (k3s's syssetup). That load fails when this kernel has no such module:
@@ -738,7 +746,9 @@ _native_k3s_ensure_firewall_tool() {
 # whichever kernel package holds it for the RUNNING kernel. A kernel that has it, a
 # host whose module index this run cannot read (a container, tracebloc's WSL distro,
 # which never gets here), and every other package manager are left as they were.
-# Best-effort, like nftables: a refusal names what to install.
+# When no package of the running kernel's version is left to install (the repos moved
+# on), the run stops here, before k3s starts, and says to upgrade the kernel and reboot:
+# it never upgrades the kernel or reboots for the user.
 # TRACEBLOC_K3S_MODULES_DIR is the TEST SEAM: the running kernel's module directory.
 _native_k3s_ensure_bridge_module() {
   local dir="${TRACEBLOC_K3S_MODULES_DIR:-/lib/modules/$(uname -r 2>/dev/null)}" ext ko pm rc=0
@@ -769,8 +779,20 @@ _native_k3s_ensure_bridge_module() {
   fi
   if (( rc == 124 )) && [[ -n "${_TB_SPIN_SURVIVORS:-}" ]]; then
     error "Installing the br_netfilter kernel module did not finish within 10 minutes, and the package manager is still running and holding the package lock. Wait for it to finish, check your network/proxy, then re-run prepare-host or the installer."
+  elif (( rc == 124 )); then
+    warn "Installing the br_netfilter kernel module did not finish within 10 minutes -- the package mirror stalled. Run 'sudo ${pm} install kernel-modules-${dir##*/} kernel-modules-extra-${dir##*/}', then re-run the installer."
   elif (( rc != 0 )); then
-    warn "This kernel has no br_netfilter module, and installing it failed, so pods may not reach the cluster. Run 'sudo ${pm} install kernel-modules-${dir##*/} kernel-modules-extra-${dir##*/}' (after a kernel update, reboot first), then re-run the installer."
+    # k3s cannot load a missing module: bridged pod traffic would skip kube-proxy's rules.
+    # Refuse before k3s starts; never upgrade the kernel or reboot for the user. Only a repo
+    # kernel that differs from the running one makes an upgrade one remedy, not the only one.
+    local repo_kernel
+    repo_kernel="$(_native_k3s_repo_kernel "$pm")"
+    if [[ -n "$repo_kernel" && "$repo_kernel" != "${dir##*/}" ]]; then
+      tb_fail_next "This host runs kernel ${dir##*/}, but the package repositories now serve ${repo_kernel}, so the br_netfilter module package for the running kernel may be gone. Without it pods cannot reach the cluster's services.\nIf the error above says no package matches, upgrade the kernel, reboot, and run the installer again:\n  sudo ${pm} upgrade kernel\n  sudo reboot\nOtherwise fix what it reported, install the packages and run the installer again:\n  sudo ${pm} install kernel-modules-${dir##*/} kernel-modules-extra-${dir##*/}" ""
+      error "Cannot install: kernel ${dir##*/} has no br_netfilter module and installing it failed. The installer does not upgrade the kernel or reboot for you."
+    fi
+    tb_fail_next "Installing the br_netfilter kernel module for kernel ${dir##*/} failed. Without it pods cannot reach the cluster's services.\nCheck the package manager's output and your network or proxy, install the packages, and run the installer again:\n  sudo ${pm} install kernel-modules-${dir##*/} kernel-modules-extra-${dir##*/}" ""
+    error "Cannot continue: kernel ${dir##*/} has no br_netfilter module and installing it failed."
   elif ! tb_root_planning; then
     # --print installed nothing: its plan lists the install, so nothing is claimed here.
     log "step b: native k3s: installed ${ko}; k3s loads it when it starts"

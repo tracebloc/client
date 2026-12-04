@@ -287,7 +287,10 @@ _pf_clock_skew() {
   date_str="$(printf '%s\n' "$hdr" | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: //p')"
   date_str="${date_str%%$'\n'*}"
   [[ -n "$date_str" ]] || return 0
-  remote="$(date -u -d "$date_str" +%s 2>/dev/null || LC_ALL=C TZ=UTC date -j -f '%a, %d %b %Y %H:%M:%S GMT' "$date_str" +%s 2>/dev/null)" || true
+  # BSD first: GNU date has no -j and fails fast, but BSD date reads -d as a DST value and,
+  # with no time to set, prints the CURRENT time and exits 0, so `date -d` first would read
+  # every Mac as zero skew.
+  remote="$(LC_ALL=C TZ=UTC date -j -f '%a, %d %b %Y %H:%M:%S GMT' "$date_str" +%s 2>/dev/null || date -u -d "$date_str" +%s 2>/dev/null)" || true
   [[ "$remote" =~ ^[0-9]+$ ]] || return 0
   local_now="$(date +%s)"
   echo $(( local_now - remote ))
@@ -1439,9 +1442,10 @@ _pf_hw_summary_line() {
 # read is bounded (TRACEBLOC_PF_PORT_READ_TIMEOUT, default 5s). Injectable: the bats suite
 # overrides it.
 _pf_tcp_holders() {
-  local port="$1" out rc=1 t="${TRACEBLOC_PF_PORT_READ_TIMEOUT:-5}"
+  local port="$1" out rc=1 t="${TRACEBLOC_PF_PORT_READ_TIMEOUT:-5}" ss_rc=0
   if has ss; then
     rc=0; out="$(_bounded "$t" ss -H -ltnp "sport = :${port}" 2>/dev/null)" || rc=$?
+    ss_rc="$rc"
     if [[ "$rc" -eq 0 ]]; then
       [[ -z "$out" ]] || printf '%s\n' "$out" | awk '{ n="?"; if (match($0, /users:\(\("[^"]+"/)) n=substr($0, RSTART+9, RLENGTH-10); print n }'
       return 0
@@ -1450,8 +1454,12 @@ _pf_tcp_holders() {
   if has lsof; then
     rc=0; out="$(_bounded "$t" lsof -nP -iTCP:"${port}" -sTCP:LISTEN -Fc 2>/dev/null)" || rc=$?
     # lsof exits 1 when nothing matches, and also when it lists a listener but hit an
-    # error elsewhere: either way status 1 keeps what it printed (none = free).
-    if [[ "$rc" -eq 0 || "$rc" -eq 1 ]]; then
+    # error elsewhere: either way status 1 keeps what it printed. An empty status 1 is
+    # "free" only when ss did not already fail: after an unread ss (timeout or error) it
+    # may be lsof failing too, and an unread port is never a free one.
+    if [[ "$rc" -eq 1 && -z "$out" && "$ss_rc" -ne 0 ]]; then
+      rc="$ss_rc"
+    elif [[ "$rc" -eq 0 || "$rc" -eq 1 ]]; then
       [[ -z "$out" ]] || printf '%s\n' "$out" | sed -n 's/^c//p'
       return 0
     fi
