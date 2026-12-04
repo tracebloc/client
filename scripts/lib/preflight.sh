@@ -1189,7 +1189,7 @@ _pf_connectivity() {
     warn "Skipping connectivity check — curl isn't available yet (the installer will add it)."  # style-guard: allow (copy, not a call)
     return 0
   fi
-  local backend_host cfail=0 tls_seen=0 c label rest url mode status
+  local backend_host cfail=0 tls_seen=0 clock_off=0 c label rest url mode status
   # A stage no mapping knows names no backend to probe: a hard fail, never prod's.
   if ! backend_host="$(_pf_backend_host 2>/dev/null)"; then
     _pf_detail _pf_fail_line "$(tb_stage_refusal "$(tb_client_env)")"
@@ -1264,7 +1264,7 @@ _pf_connectivity() {
       skew=""
       if [[ "${#fails[@]}" -eq "${#criticals[@]}" ]]; then skew="$(_pf_clock_skew)" || skew=""; fi
       if [[ "$skew" =~ ^-?[0-9]+$ ]] && (( ${skew#-} > 3600 )); then
-        tls_seen=0
+        tls_seen=0; clock_off=1
         _pf_say _pf_fail_line "This machine's clock is $(_pf_span_words "$skew") $( (( skew > 0 )) && echo fast || echo slow )"
         _pf_detail hint "Certificates can't be checked until the clock is right."
         if [[ "${OS:-}" == Darwin ]]; then
@@ -1302,7 +1302,9 @@ _pf_connectivity() {
       hint "$tls_why"; hint "$tls_fix"
     fi
   fi
-  if [[ "$cfail" -gt 0 ]]; then
+  # A wrong clock is the cause when it is named: the network is not blocked, so no egress or
+  # registry-block advice follows it.
+  if [[ "$cfail" -gt 0 && "$clock_off" -eq 0 ]]; then
     _pf_detail hint "Allow HTTPS (443) egress to the host(s) named above — the always-needed set is registry-1.docker.io, auth.docker.io, ghcr.io, ${backend_host}, tracebloc.github.io, plus any tool-download host listed (${tool_hosts}) — or set HTTP_PROXY if you use a corporate proxy."
   fi
   # when the CONTAINER REGISTRIES themselves are blocked (not just any host),
@@ -1314,7 +1316,7 @@ _pf_connectivity() {
       *registry-1.docker.io*|*auth.docker.io*|*ghcr.io*) reg_blocked=1 ;;
     esac
   done
-  if [[ "$reg_blocked" -eq 1 ]]; then
+  if [[ "$reg_blocked" -eq 1 && "$clock_off" -eq 0 ]]; then
     _pf_detail hint "The container registries (Docker Hub / GHCR) look blocked here, so the images can't be pulled directly. If your site runs a mirror you CAN reach, point the install at it; for a fully offline site, an air-gapped image bundle is the alternative. See the 'Blocked container registry' section of docs/INSTALL.md."
   fi
   return 0
