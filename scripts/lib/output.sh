@@ -251,7 +251,7 @@ setup_log_file() {
   LOG_FILE="$(_choose_log_file)"
   # Fd 7 keeps the terminal for the live line's frames (_tb_tty); the log gets lines only.
   exec 7>&1 && _TB_TTY_FD=7
-  exec > >(tee -a "$LOG_FILE") 2>&1
+  exec > >(tee -a "$LOG_FILE" 9>&-) 2>&1
   log "Install log: $LOG_FILE"
   # The substrate line printed before the log existed goes into it too, verbatim
   # (not through log(), whose timestamp would bend the grammar).

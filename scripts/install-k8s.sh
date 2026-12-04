@@ -149,6 +149,10 @@ fi
 if [[ -f "${LIB_DIR}/probe.sh" ]]; then
   source "${LIB_DIR}/probe.sh"
 fi
+# install-lock.sh (one run at a time, Linux and WSL): absent under a stale bootstrap, no lock.
+if [[ -f "${LIB_DIR}/install-lock.sh" ]]; then
+  source "${LIB_DIR}/install-lock.sh"
+fi
 source "${LIB_DIR}/summary.sh"
 source "${LIB_DIR}/diagnose.sh"
 
@@ -397,7 +401,15 @@ _main_begin() {
   if declare -F early_data_dir_guard >/dev/null 2>&1; then
     early_data_dir_guard
   fi
+  # One install at a time on Linux and WSL, after the guard whose mkdir it must not pre-empt (unlocked on a stale bootstrap).
+  # An `if` block, NOT `declare -F … && fn`: under `set -e` a false `&&` aborts the run.
+  if declare -F tb_install_lock >/dev/null 2>&1; then
+    tb_install_lock
+  fi
   setup_log_file
+  if declare -F tb_install_lock_note >/dev/null 2>&1; then
+    tb_install_lock_note
+  fi
   # Committed to installing: from here every artefact is recorded as it is created.
   TRACEBLOC_RECORD_ARMED=1
   print_banner

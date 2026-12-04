@@ -2575,6 +2575,10 @@
           "type": "boolean",
           "description": "TRACEBLOC_EGRESS_GATE_FLOPS_HTTP: whether the gate sends a training's compute-usage records to the tracebloc API over HTTPS, under this client's login, instead of the Service Bus queue. false, the default: they go to the queue. Turn it on only when the platform accepts records there."
         },
+        "experimentReportsHttp": {
+          "type": "boolean",
+          "description": "TRACEBLOC_EGRESS_GATE_EXPERIMENT_REPORTS_HTTP: whether the gate sends a training's status, cycle, epoch and inference reports to the tracebloc API over HTTPS, under this client's login, instead of the Service Bus queue. false, the default: they go to the queue. Turn it on only when the platform accepts reports there."
+        },
         "record": {
           "type": "object",
           "properties": {

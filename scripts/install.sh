@@ -559,6 +559,7 @@ FILES=(
   "scripts/lib/host.sh"
   "scripts/lib/install-cli.sh"
   "scripts/lib/install-client-helm.sh"
+  "scripts/lib/install-lock.sh"
   "scripts/lib/k3s-apparmor.sh"
   "scripts/lib/k3s-config.sh"
   "scripts/lib/k3s-firewall.sh"

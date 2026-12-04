@@ -273,6 +273,37 @@ _pf_probe_url() {
   return 0
 }
 
+# How far this machine's clock is from a server's, in whole seconds (local minus server), read
+# from the Date: header of one response; empty when it cannot be read (no curl, no answer, no
+# header, a date this host's `date` cannot parse; HTTP dates are English, so BSD `date -j -f`
+# runs under LC_ALL=C or %a/%b fail on a non-English Mac). Certificate checks compare the clock with
+# the certificate's dates, so a clock hours or days off fails every handshake as "not yet
+# valid" or "expired". -k is safe here: only the header's time is read, nothing it carries
+# is trusted. Its own seam: tests replace it.
+_pf_clock_skew() {
+  has curl || return 0
+  local hdr date_str remote local_now
+  hdr="$(curl_secure -ksSI --max-time 6 "https://${1:-tracebloc.github.io}/" 2>/dev/null)" || true
+  date_str="$(printf '%s\n' "$hdr" | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: //p')"
+  date_str="${date_str%%$'\n'*}"
+  [[ -n "$date_str" ]] || return 0
+  remote="$(date -u -d "$date_str" +%s 2>/dev/null || LC_ALL=C TZ=UTC date -j -f '%a, %d %b %Y %H:%M:%S GMT' "$date_str" +%s 2>/dev/null)" || true
+  [[ "$remote" =~ ^[0-9]+$ ]] || return 0
+  local_now="$(date +%s)"
+  echo $(( local_now - remote ))
+}
+
+# "N minutes" / "N hours" / "N days" for a span of seconds (rounded down, at least 1).
+_pf_span_words() {
+  local n="${1#-}" v u
+  if   (( n >= 86400 )); then v=$(( n / 86400 )); u=day
+  elif (( n >= 3600 ));  then v=$(( n / 3600 ));  u=hour
+  else v=$(( n / 60 )); (( v >= 1 )) || v=1;      u=minute
+  fi
+  (( v == 1 )) || u="${u}s"
+  printf '%s %s' "$v" "$u"
+}
+
 # The pause between connectivity attempts: its own seam, so a test stubs it
 # without a file-wide no-op `sleep`.
 _pf_retry_pause() { sleep "$1"; }
@@ -1205,7 +1236,7 @@ _pf_connectivity() {
     log "Connected: tracebloc.io, Docker Hub (registry-1.docker.io), GitHub (ghcr.io)"
     success "Internet connection verified"
   else
-    local ff hosts="" slow="" h tls_n=0 to_n=0 all_tls=0
+    local ff hosts="" slow="" h tls_n=0 to_n=0 all_tls=0 skew
     for ff in "${fails[@]}"; do  # set-u-safe: the else of the empty-fails check
       _pf_detail _pf_fail_line "${ff%%|*} unreachable (${ff#*|})"
       PF_HARD_FAIL=$(( ${PF_HARD_FAIL:-0} + 1 ))
@@ -1225,8 +1256,26 @@ _pf_connectivity() {
     # offline from blocked, so it is never named either. Each remedy covers its ✖ lines.
     if [[ "$tls_n" -eq "${#fails[@]}" ]]; then
       all_tls=1
-      _pf_say _pf_fail_line "This network's certificate isn't trusted"
-      _pf_next "Point CURL_CA_BUNDLE at your company's certificate file, then run the installer again:" "${#fails[@]}"
+      # A wrong clock fails every handshake the same way, so when no host answered, compare the
+      # clock with a server's: more than an hour off, the clock is the cause and the proxy is
+      # not named (the CA hints below would send a person after a corporate CA they do not
+      # have). A host that answered proves the clock is good enough, and minutes of drift
+      # expire no certificate, so neither case reads the clock.
+      skew=""
+      if [[ "${#fails[@]}" -eq "${#criticals[@]}" ]]; then skew="$(_pf_clock_skew)" || skew=""; fi
+      if [[ "$skew" =~ ^-?[0-9]+$ ]] && (( ${skew#-} > 3600 )); then
+        tls_seen=0
+        _pf_say _pf_fail_line "This machine's clock is $(_pf_span_words "$skew") $( (( skew > 0 )) && echo fast || echo slow )"
+        _pf_detail hint "Certificates can't be checked until the clock is right."
+        if [[ "${OS:-}" == Darwin ]]; then
+          _pf_next "Turn on System Settings > General > Date & Time > Set time and date automatically, then run the installer again:" "${#fails[@]}"
+        else
+          _pf_next "Turn on time sync (sudo timedatectl set-ntp true), then run the installer again:" "${#fails[@]}"
+        fi
+      else
+        _pf_say _pf_fail_line "This network's certificate isn't trusted"
+        _pf_next "Point CURL_CA_BUNDLE at your company's certificate file, then run the installer again:" "${#fails[@]}"
+      fi
     elif [[ "${#fails[@]}" -eq "${#criticals[@]}" && "$to_n" -eq 0 ]]; then
       _pf_say _pf_fail_line "No internet connection"
       _pf_next "Connect this machine to the internet, then run the installer again:" "${#fails[@]}"
@@ -1381,19 +1430,32 @@ _pf_hw_summary_line() {
 }
 
 # _pf_tcp_holders PORT -- the TCP listeners on PORT, one "name" per line ("?" when
-# the process is not readable without root); nothing when the port is free or the
-# host has neither ss nor lsof. Injectable: the bats suite overrides it.
+# the process is not readable without root); nothing when the port is free. The
+# status says whether the port was READ: 0 read (no output = free), 124 the read
+# ran out of time, 1 it failed (ss and lsof both failed, or the host has neither). An
+# unread port is never a free one: a failing `ss` falls back to `lsof`, and each
+# read is bounded (TRACEBLOC_PF_PORT_READ_TIMEOUT, default 5s). Injectable: the bats suite
+# overrides it.
 _pf_tcp_holders() {
-  local port="$1" out
+  local port="$1" out rc=1 t="${TRACEBLOC_PF_PORT_READ_TIMEOUT:-5}"
   if has ss; then
-    out="$(ss -H -ltnp "sport = :${port}" 2>/dev/null)" || out=""
-    [[ -n "$out" ]] || return 0
-    printf '%s\n' "$out" | awk '{ n="?"; if (match($0, /users:\(\("[^"]+"/)) n=substr($0, RSTART+9, RLENGTH-10); print n }'
-  elif has lsof; then
-    out="$(lsof -nP -iTCP:"${port}" -sTCP:LISTEN -Fc 2>/dev/null)" || out=""
-    [[ -n "$out" ]] || return 0
-    printf '%s\n' "$out" | sed -n 's/^c//p'
+    rc=0; out="$(_bounded "$t" ss -H -ltnp "sport = :${port}" 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      [[ -z "$out" ]] || printf '%s\n' "$out" | awk '{ n="?"; if (match($0, /users:\(\("[^"]+"/)) n=substr($0, RSTART+9, RLENGTH-10); print n }'
+      return 0
+    fi
   fi
+  if has lsof; then
+    rc=0; out="$(_bounded "$t" lsof -nP -iTCP:"${port}" -sTCP:LISTEN -Fc 2>/dev/null)" || rc=$?
+    # lsof exits 1 when nothing matches, and also when it lists a listener but hit an
+    # error elsewhere: either way status 1 keeps what it printed (none = free).
+    if [[ "$rc" -eq 0 || "$rc" -eq 1 ]]; then
+      [[ -z "$out" ]] || printf '%s\n' "$out" | sed -n 's/^c//p'
+      return 0
+    fi
+  fi
+  [[ "$rc" -eq 124 ]] && return 124
+  return 1
 }
 
 # _pf_own_k3s_up -- this installer's k3s is set up (its own files, not upstream's unit
@@ -1409,12 +1471,18 @@ _pf_own_k3s_up() {
 # makes k3s fail to start with its own error, so refuse here by port and process. A
 # holder named k3s* with this installer's files present is this install's own k3s (a
 # re-run), never a refusal; an unreadable holder is too while that k3s is running.
-# Linux only; with no way to read listeners it passes.
+# Linux only; a port it cannot read (ss and lsof failing, timing out or absent) warns
+# that it could not be checked, and is never reported as free.
 _pf_k3s_ports() {
   [[ "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "k3s" && "$OS" == "Linux" ]] || return 0
-  local port holder held=0 names own
+  local port holder held=0 names own holders rc unread=""
   for port in 6443 10250; do
     names=""; own=1
+    rc=0; holders="$(_pf_tcp_holders "$port")" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      unread="${unread:+$unread, }$port"
+      continue
+    fi
     while IFS= read -r holder; do
       [[ -n "$holder" ]] || continue
       case "$holder" in
@@ -1423,13 +1491,18 @@ _pf_k3s_ports() {
         *)    own=0 ;;
       esac
       case ",${names}," in *",${holder},"*) ;; *) names="${names:+$names, }$holder" ;; esac
-    done < <(_pf_tcp_holders "$port")
+    done <<< "$holders"
     [[ -n "$names" && "$own" -eq 0 ]] || continue
     held=$(( held + 1 ))
     PF_HARD_FAIL=$(( ${PF_HARD_FAIL:-0} + 1 ))
     if [[ "$names" == "?" ]]; then names="a process this user cannot read (run as root to see its name)"; fi
     _pf_fail_line "Port ${port} is already in use by ${names}, and Kubernetes needs it free."
   done
+  if [[ -n "$unread" ]]; then
+    # A port that could not be read is not a free one: say so, never "free".
+    warn "Could not check whether port ${unread} is in use (the ss and lsof reads failed or timed out); another Kubernetes holding it would stop k3s from starting."
+    [[ "$held" -gt 0 ]] || return 0
+  fi
   [[ "$held" -gt 0 ]] || { _pf_ok "Ports 6443 and 10250 are free"; return 0; }
   hint "Another Kubernetes (kubeadm, microk8s, kind, an older k3s) is probably running on this machine. Stop it, or install on a different machine, then run the installer again."
   return 0

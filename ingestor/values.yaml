@@ -86,7 +86,7 @@ hookImage:
   # curlimages/curl is small, official, and pinned by tag here for
   # readability. Customers who need digest pinning override this.
   repository: curlimages/curl
-  tag: "8.10.1"
+  tag: "8.23.0"
   pullPolicy: IfNotPresent
 
 # -- Resources for the post-install hook. Tiny — it makes one POST.

@@ -185,7 +185,7 @@ _tb_root_credential() {
     cached) _real_sudo -n true 2>/dev/null ;;
     prime) _real_sudo -v ;;
     keepalive)
-      ( while _real_sudo -n true 2>/dev/null; do sleep 50; done ) &
+      ( while _real_sudo -n true 2>/dev/null; do sleep 50; done ) 9>&- &
       SUDO_KEEPALIVE_PID=$! ;;
   esac
 }
