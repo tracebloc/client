@@ -287,10 +287,10 @@ _pf_clock_skew() {
   date_str="$(printf '%s\n' "$hdr" | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: //p')"
   date_str="${date_str%%$'\n'*}"
   [[ -n "$date_str" ]] || return 0
-  # BSD first: GNU date has no -j and fails fast, but BSD date reads -d as a DST value and,
-  # with no time to set, prints the CURRENT time and exits 0, so `date -d` first would read
-  # every Mac as zero skew.
-  remote="$(LC_ALL=C TZ=UTC date -j -f '%a, %d %b %Y %H:%M:%S GMT' "$date_str" +%s 2>/dev/null || date -u -d "$date_str" +%s 2>/dev/null)" || true
+  # BSD is chosen by `date -j`, never by trying -d first: BSD date reads -d as a DST value and prints the
+  # CURRENT time, so an unparseable header there reads nothing instead of falling through to a zero skew.
+  if date -j >/dev/null 2>&1; then remote="$(LC_ALL=C TZ=UTC date -j -f '%a, %d %b %Y %H:%M:%S GMT' "$date_str" +%s 2>/dev/null)" || true
+  else remote="$(date -u -d "$date_str" +%s 2>/dev/null)" || true; fi
   [[ "$remote" =~ ^[0-9]+$ ]] || return 0
   local_now="$(date +%s)"
   echo $(( local_now - remote ))

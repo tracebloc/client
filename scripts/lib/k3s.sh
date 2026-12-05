@@ -728,11 +728,11 @@ _native_k3s_ensure_firewall_tool() {
   if tb_root_planning; then TRACEBLOC_K3S_FW_PLANNED=nft; fi
 }
 
-# _native_k3s_repo_kernel PM -- the kernel version the repos serve now, or nothing. Read-only; a test seam.
+# _native_k3s_repo_kernel PM -- the kernel the repos serve now for THIS host's arch, or nothing (no claim, never a reboot advice): one row per arch and maybe a banner, so only a kernel-release-shaped line of `uname -m` counts. Read-only; a test seam.
 _native_k3s_repo_kernel() {
-  local out
-  out="$(_bounded 60 "$1" -q repoquery --latest-limit=1 --qf '%{version}-%{release}.%{arch}' kernel-core 2>/dev/null)" || out=""
-  [[ -n "$out" ]] && printf '%s\n' "${out%%$'\n'*}"
+  local out arch; arch="$(uname -m 2>/dev/null)" || arch=""; [[ "$arch" =~ ^[A-Za-z0-9_]+$ ]] || return 0
+  out="$(_bounded 60 "$1" -q repoquery --latest-limit=1 --qf '%{version}-%{release}.%{arch}\n' kernel-core 2>/dev/null)" || out=""
+  grep -m1 -E "^[0-9][0-9A-Za-z._+~^-]*\.${arch}\$" <<<"$out" || true  # no match is no claim, never a failure: errexit (inherit_errexit) must not end the caller
   return 0
 }
 
