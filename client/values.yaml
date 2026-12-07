@@ -1888,7 +1888,7 @@ images:
     # the helper still maps that digest to "5.7", so the guard stays armed for it.
     # An edge MIGRATED by the migration Job carries `tag: "8.4"` + `digest: ""` in its
     # own values; that keeps rendering the 8.4 float and reads 8.4.
-    digest: "sha256:d94b15942e7d6e4bcbc8f4a10d570f9058cea3b842b79dfbae9a79371ceff3ee"
+    digest: "sha256:f1047487b225575c8453b224038ca56fa7af9b17715900602fc1e918c4e3c66c"
   busybox:
     # A THIRD-PARTY DOCKER HUB IMAGE, which this block does not look like.
     # `images.busybox` sits beside tracebloc's own images, so it reads as ours;
