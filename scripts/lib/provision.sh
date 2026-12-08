@@ -369,6 +369,33 @@ _account_owns_client_id() {
   TRACEBLOC_OWN_ID="$id" awk '$NF == "username=" ENVIRON["TRACEBLOC_OWN_ID"] { f = 1 } END { exit f ? 0 : 1 }' <<<"$out"
 }
 
+# _installed_ownership — does the signed-in account own the client installed here
+# (INSTALLED_CLIENT_NS, INSTALLED_CLIENT_ID)? By namespace, then by client ID for an
+# empty-namespace record, never for legacy `tracebloc` (its Helm name). 0/1/2 as above.
+_installed_ownership() {
+  local rc=0 id_rc=0
+  _account_owns_namespace "$INSTALLED_CLIENT_NS" || rc=$?
+  if [[ "$rc" -eq 1 && "$INSTALLED_CLIENT_NS" != "tracebloc" ]]; then
+    _account_owns_client_id "$INSTALLED_CLIENT_ID" || id_rc=$?
+    [[ "$id_rc" -eq 1 ]] || rc="$id_rc"
+  fi
+  return "$rc"
+}
+
+# _installed_ownership_retried — _installed_ownership, asked again while it can't tell
+# (rc 2): one gateway 5xx would otherwise ask a name for a client that runs here.
+# TRACEBLOC_OWNER_CHECK_ATTEMPTS tries (default 5), TRACEBLOC_OWNER_CHECK_DELAY_S doubling pause (10).
+_installed_ownership_retried() {
+  local rc try=1 max="${TRACEBLOC_OWNER_CHECK_ATTEMPTS:-5}" delay="${TRACEBLOC_OWNER_CHECK_DELAY_S:-10}"
+  while :; do
+    rc=0; _installed_ownership || rc=$?
+    [[ "$rc" -eq 2 && "$try" -lt "$max" ]] || return "$rc"
+    warn "Couldn't reach tracebloc to check this machine's secure environment (attempt ${try}/${max}); retrying in ${delay}s."
+    sleep "$delay"
+    delay=$((delay * 2)); try=$((try + 1))
+  done
+}
+
 # _show_create_notices FILE — print the parts of a successful `client create`'s
 # output the user must see. Its output goes to the log (the credential path and
 # trace lines are noise on screen), but some of it is a decision about THEIR
@@ -558,10 +585,11 @@ provision_client() {
 #
 # Only fires when a local release exists AND we can positively confirm the
 # account does NOT own it. A fresh machine (no release), an account that DOES
-# own the local client (create cleanly adopts), or an inconclusive list read all
-# fall through to `client create`'s own idempotent adopt/conflict handling — so
-# this never regresses the same-account re-run/upgrade path. Guarded on the
-# shared probe being present (a stale bootstrap may not have sourced it).
+# own the local client (create cleanly adopts), or a list read still inconclusive
+# after its retries (_installed_ownership_retried) all fall through to `client
+# create`'s own idempotent adopt/conflict handling — so this never regresses the
+# same-account re-run/upgrade path. Guarded on the shared probe being present (a
+# stale bootstrap may not have sourced it).
 # It sets _reuse_ns when the signed-in account owns the client installed here.
 _provision_preflight_installed() {
   if declare -F detect_installed_client >/dev/null 2>&1; then
@@ -582,14 +610,8 @@ _provision_preflight_installed() {
       error "Refusing to provision without verifying what's already on this machine."
     fi
     if [[ -n "$INSTALLED_CLIENT_NS" ]]; then
-      local _own_rc=0 _id_rc
-      _account_owns_namespace "$INSTALLED_CLIENT_NS" || _own_rc=$?
-      # An empty-namespace record matches by client ID, never legacy `tracebloc` (its Helm name).
-      if [[ "$_own_rc" -eq 1 && "$INSTALLED_CLIENT_NS" != "tracebloc" ]]; then
-        _id_rc=0
-        _account_owns_client_id "$INSTALLED_CLIENT_ID" || _id_rc=$?
-        [[ "$_id_rc" -eq 1 ]] || _own_rc="$_id_rc"
-      fi
+      local _own_rc=0
+      _installed_ownership_retried || _own_rc=$?
       # rc 1 = list read OK but the installed client's namespace is absent from the
       # account. That's only proof of a FOREIGN client for a slug namespace. A
       # client installed under the legacy fixed `tracebloc` namespace is listed on
