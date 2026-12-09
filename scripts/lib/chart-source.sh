@@ -119,7 +119,7 @@ _tb_untraced__image_mirror_yaml() {
 # Who may sign the chart, and the cosign build that checks it: install.sh's
 # SIGNER_REPOS, SIGNER_ID_RE and COSIGN_VERSION, which install-chart-verify.bats holds
 # these copies to (the core runs without install.sh in tracebloc's WSL distro).
-TB_COSIGN_VERSION="v2.6.5"
+TB_COSIGN_VERSION="v2.6.6"
 TB_CHART_SIGNER_REPOS='client|client-dev'
 TB_CHART_SIGNER_RE="^https://github\.com/tracebloc/(${TB_CHART_SIGNER_REPOS})/\.github/workflows/release-helm-chart\.yaml@refs/tags/v.*"
 TB_CHART_SIGNER_ISSUER='https://token.actions.githubusercontent.com'

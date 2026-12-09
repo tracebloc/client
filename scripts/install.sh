@@ -945,7 +945,7 @@ _cosign() { TUF_ROOT="$TMPDIR/sigstore-root" "$COSIGN_BIN" "$@"; }
 # release and verify it against its published checksums before use (a cosign we
 # can't vouch for is no better than no cosign).
 COSIGN_BIN=""
-COSIGN_VERSION="v2.6.5"   # keep in lockstep with cli release.yml's cosign-installer pin
+COSIGN_VERSION="v2.6.6"   # keep in lockstep with cli release.yml's cosign-installer pin
 ensure_cosign() {
   if command -v cosign >/dev/null 2>&1; then
     COSIGN_BIN="cosign"

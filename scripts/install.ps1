@@ -72,7 +72,7 @@ $WslMinWindowsBuild = 22000
 
 # Keep in lockstep with install.sh COSIGN_VERSION and cli release.yml's
 # cosign-installer pin.
-$CosignVersion = "v2.6.5"
+$CosignVersion = "v2.6.6"
 
 # Who may SIGN the manifest -- deliberately a DIFFERENT constant from where it is
 # DOWNLOADED ($repoRaw / $repoRel in Invoke-Bootstrap). Customers fetch from the
