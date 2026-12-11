@@ -203,7 +203,7 @@ On Windows, the installer sets up **k3s in tracebloc's own WSL distro**. This is
 | WSL | 2.5 or later. If it is missing or older, an administrator turns it on once (see below). |
 | Administrator rights | Once, for that step. Everything after it runs as the signed-in user, and the installer refuses to run as the SYSTEM account. |
 | Memory | At least 8 GB in WSL's VM: the installer warns below that, because a smaller VM cannot fit one training run beside the tracebloc platform. 10 GB in the VM fits the smallest training run, and 16 GB is recommended. WSL gives its VM half of the machine's memory by default; `memory=` under `[wsl2]` in `%UserProfile%\.wslconfig`, WSL's own setting, changes that. When a `memory=` set there leaves Windows too little memory, the installer warns, says how much is left, and goes on: lower the value, then run `wsl --shutdown`. |
-| Disk | At least 30 GB free on the drive that holds the distro. The distro's disk is capped at what is free there, less 20 GB that is left to Windows. The installer stops if that leaves less than 10 GB for the distro. |
+| Disk | At least 32 GB free on the drive that holds the distro. The distro's disk is capped at what is free there, less 20 GB that is left to Windows. The installer stops, before it changes anything, if that leaves less than 12 GB for the distro, as its file system cannot be shrunk much below that. |
 | CPU | 2 cores, 4 recommended |
 | Network | Outbound HTTPS (port 443) to the hosts below |
 

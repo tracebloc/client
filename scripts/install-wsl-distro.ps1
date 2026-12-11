@@ -372,12 +372,16 @@ function Confirm-WslDistroImage {
 # PowerShell's 1GB is (a re-run compares the two).
 # Import-WslDistro calls them, right after the import (below).
 
-# The free space the cap leaves on the host's drive, and the smallest cap worth
-# installing on, in GB: preflight.sh's PF_WARN_DISK_GB and PF_MIN_DISK_GB, the
-# floors the core already holds a node's disk to. install-wsl.Tests.ps1 reads both
-# defaults from preflight.sh and holds these to them.
+# The free space the cap leaves on the host's drive, in GB: preflight.sh's
+# PF_WARN_DISK_GB. install-wsl.Tests.ps1 holds it to that default.
 $WslDiskReserveGb = 20
-$WslDiskMinGb = 10
+# The smallest cap, in GB: never under preflight.sh's PF_MIN_DISK_GB, and above
+# the smallest size resize2fs shrinks the imported disk to. On field test W-03 it
+# refused a 10 GB cap: "New size smaller than minimum (2747419)", 4 KiB blocks, so
+# 10.48 GiB. That floor comes from the ext4 WSL makes at its default ~1 TiB, not
+# from the image, so it cannot be read before the import. 12 GB holds it with
+# headroom whether WSL's "GB" is 10^9 or 2^30 bytes.
+$WslDiskMinGb = 12
 
 # WSL's refusal of --set-sparse by policy, as wsl.exe 2.7.11 printed it on the
 # managed laptop (S-W's log, row 11), its four lines joined by one space as
@@ -615,7 +619,13 @@ function Set-WslDistroDisk {
     $limited = ''
     if ($s.Cap -and $unsparsed -and $said -match 'ERROR_VIRTUAL_DISK_LIMITATION') { $limited = " WSL refused it after 'wsl --manage $Distro --set-sparse false' too: a disk that is compressed or encrypted cannot be resized either." }
     $next = 'Re-run; if it says this again, tell tracebloc support.'
-    if ((Test-WslDiskHeld -Said $said) -and $held.Running.Count) { $next = "Stop them, or run 'wsl --shutdown', which stops every WSL distro, then run the install again." }
+    if ($s.Cap -and $said -match 'New size smaller than minimum \((\d+)\)') {
+      # resize2fs counts in the file system's blocks, 4 KiB in WSL's ext4.
+      $floorGb = [long][math]::Ceiling([double]$Matches[1] * 4KB / 1GB)
+      $needGb = [math]::Max($floorGb + 1, $WslDiskMinGb) + $WslDiskReserveGb
+      $next = "The distro's file system cannot be made smaller than $floorGb GB, so a re-run with the same free space fails the same way. Free up disk space so that at least $needGb GB is free on the drive that holds the distro, then run the installer again."
+    }
+    elseif ((Test-WslDiskHeld -Said $said) -and $held.Running.Count) { $next = "Stop them, or run 'wsl --shutdown', which stops every WSL distro, then run the install again." }
     throw "$cmd failed (exit $($r.ExitCode)): $said The WSL distro's disk was not $($s.What), and an uncapped distro can fill this drive.$attached$limited $next"
   }
   if ($sparse) { Log "WSL distro disk: sparse, and capped at $CapGb GB" } else { Log "WSL distro disk: capped at $CapGb GB" }

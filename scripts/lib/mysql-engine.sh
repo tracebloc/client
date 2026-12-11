@@ -45,13 +45,15 @@ TB_MYSQL_57_PIN_DIGEST="sha256:f546e47fb339e0982c902cef063b081ccf2cbbaf35b475287
 # digest the installer's 8.4 block pins and what an absent
 # digest renders for the dev-mode reader (_values_mysql_engine). Held to
 # client/values.yaml by the same bats case.
-TB_MYSQL_84_DEFAULT_DIGEST="sha256:f1047487b225575c8453b224038ca56fa7af9b17715900602fc1e918c4e3c66c"
-# The chart's earlier 8.4 defaults, newest first: FORMER is the :8.4-df1d3f15
-# index (the default until the :8.4-1cda7aac rebuild), LATEST is the :8.4-61123536
+TB_MYSQL_84_DEFAULT_DIGEST="sha256:70b9605a3d94da6b602260f1408b19624e939893c30b12f89bdc9f04ef311e38"
+# The chart's earlier 8.4 defaults, newest first: OLDER is the :8.4-1cda7aac
+# index (the default until the client-runtime base-image rebuild), FORMER is the
+# :8.4-df1d3f15 index (the default until the :8.4-1cda7aac rebuild), LATEST is the :8.4-61123536
 # index (same platform images, earlier attestations), PREVIOUS is the unsigned
 # :8.4-ca822dea index, PRIOR is :8.4-bc3756a9. Earlier installers wrote them
 # into the values file, so clients carry them: every reader below still reads
 # them as 8.4, as tracebloc.mysqlEngineMajor does (held by install-client-helm.bats).
+TB_MYSQL_84_OLDER_DIGEST="sha256:f1047487b225575c8453b224038ca56fa7af9b17715900602fc1e918c4e3c66c"
 TB_MYSQL_84_FORMER_DIGEST="sha256:d94b15942e7d6e4bcbc8f4a10d570f9058cea3b842b79dfbae9a79371ceff3ee"
 TB_MYSQL_84_LATEST_DIGEST="sha256:31fe86bd6777894b98059c3dd3f678e8ef6f164eaa44cdcfd9b1790d7a24a470"
 TB_MYSQL_84_PREVIOUS_DIGEST="sha256:0050bd8f38d07bed86a4f5b5791314516efd47134c98ee75a8968471aa2ebc93"
@@ -70,7 +72,7 @@ _mysql_image_engine() {
   esac
   if [[ -n "$digest" ]]; then
     case "$digest" in
-      "$TB_MYSQL_84_DEFAULT_DIGEST"|"$TB_MYSQL_84_FORMER_DIGEST"|"$TB_MYSQL_84_LATEST_DIGEST"|"$TB_MYSQL_84_PREVIOUS_DIGEST"|"$TB_MYSQL_84_PRIOR_DIGEST") echo 8.4 ;;
+      "$TB_MYSQL_84_DEFAULT_DIGEST"|"$TB_MYSQL_84_OLDER_DIGEST"|"$TB_MYSQL_84_FORMER_DIGEST"|"$TB_MYSQL_84_LATEST_DIGEST"|"$TB_MYSQL_84_PREVIOUS_DIGEST"|"$TB_MYSQL_84_PRIOR_DIGEST") echo 8.4 ;;
       "$TB_MYSQL_57_PIN_DIGEST")     echo 5.7 ;;
       *)                             echo unknown ;;
     esac
@@ -180,7 +182,7 @@ _client_default_namespace() { _sanitize_workspace_name "${namespace:-tracebloc}"
 # digest is — which we cannot decode — not 8.4. Report 8.4 ONLY when tag is 8.4
 # AND the digest is one that provably runs 8.4: TB_MYSQL_84_DEFAULT_DIGEST, the
 # chart's own 8.4 pin and what our heredoc writes, the
-# earlier defaults an installer wrote (TB_MYSQL_84_FORMER_DIGEST, TB_MYSQL_84_LATEST_DIGEST,
+# earlier defaults an installer wrote (TB_MYSQL_84_OLDER_DIGEST, TB_MYSQL_84_FORMER_DIGEST, TB_MYSQL_84_LATEST_DIGEST,
 # TB_MYSQL_84_PREVIOUS_DIGEST and TB_MYSQL_84_PRIOR_DIGEST), or
 # AFFIRMATIVELY empty, the documented opt-in (`tag: "8.4"` + `digest: ""`) and
 # what the heredoc wrote before it pinned — so a client installed then stays 8.4
@@ -207,11 +209,11 @@ _client_default_namespace() { _sanitize_workspace_name "${namespace:-tracebloc}"
 # piping in (helm get values) is never SIGPIPE'd (the trap an early
 # `exit`/`grep -q` would spring).
 _values_pin_mysql_84() {
-  awk -v d84="$TB_MYSQL_84_DEFAULT_DIGEST" -v d84p="$TB_MYSQL_84_PRIOR_DIGEST" -v d84q="$TB_MYSQL_84_PREVIOUS_DIGEST" -v d84r="$TB_MYSQL_84_LATEST_DIGEST" -v d84s="$TB_MYSQL_84_FORMER_DIGEST" '
+  awk -v d84="$TB_MYSQL_84_DEFAULT_DIGEST" -v d84p="$TB_MYSQL_84_PRIOR_DIGEST" -v d84q="$TB_MYSQL_84_PREVIOUS_DIGEST" -v d84r="$TB_MYSQL_84_LATEST_DIGEST" -v d84s="$TB_MYSQL_84_FORMER_DIGEST" -v d84t="$TB_MYSQL_84_OLDER_DIGEST" '
     # 8.4 iff tag is 8.4 AND the digest was SEEN and is empty or an 8.4 pin.
     # sawdigest guards the "absent digest is not an empty one" rule:
     # a digest we never saw on STDIN may still be a non-empty default that wins.
-    function flush() { if (inblk && tag == "8.4" && sawdigest && (digest == "" || digest == d84 || digest == d84p || digest == d84q || digest == d84r || digest == d84s)) found = 1 }
+    function flush() { if (inblk && tag == "8.4" && sawdigest && (digest == "" || digest == d84 || digest == d84p || digest == d84q || digest == d84r || digest == d84s || digest == d84t)) found = 1 }
     /^[[:space:]]*#/ { next }                      # comment line — drops the decoy
     /^[[:space:]]*$/ { next }                      # blank line
     { match($0, /^[[:space:]]*/); indent = RLENGTH }
@@ -547,7 +549,7 @@ _devmode_engine_decision() {
 # chart: its images.mysqlClient block laid over the chart's defaults, then
 # tracebloc.mysqlEngineMajor's own rule. Prints 5.7, 8.4, 8.0 or unknown.
 #   digest absent   -> the chart default, TB_MYSQL_84_DEFAULT_DIGEST -> 8.4
-#   digest = that, TB_MYSQL_84_FORMER_DIGEST, TB_MYSQL_84_LATEST_DIGEST, TB_MYSQL_84_PREVIOUS_DIGEST or TB_MYSQL_84_PRIOR_DIGEST -> 8.4
+#   digest = that, TB_MYSQL_84_OLDER_DIGEST, TB_MYSQL_84_FORMER_DIGEST, TB_MYSQL_84_LATEST_DIGEST, TB_MYSQL_84_PREVIOUS_DIGEST or TB_MYSQL_84_PRIOR_DIGEST -> 8.4
 #   digest = TB_MYSQL_57_PIN_DIGEST -> 5.7
 #   other digest    -> unknown (a custom pin; the guard stands down)
 #   digest ""       -> the tag (absent = the chart default "8.4"):
@@ -562,7 +564,7 @@ _devmode_engine_decision() {
 # keep _values_pin_mysql_84. Reads to EOF and decides in END (no SIGPIPE on a
 # producer).
 _values_mysql_engine() {
-  awk -v d57="$TB_MYSQL_57_PIN_DIGEST" -v d84="$TB_MYSQL_84_DEFAULT_DIGEST" -v d84p="$TB_MYSQL_84_PRIOR_DIGEST" -v d84q="$TB_MYSQL_84_PREVIOUS_DIGEST" -v d84r="$TB_MYSQL_84_LATEST_DIGEST" -v d84s="$TB_MYSQL_84_FORMER_DIGEST" -v sq="'" '
+  awk -v d57="$TB_MYSQL_57_PIN_DIGEST" -v d84="$TB_MYSQL_84_DEFAULT_DIGEST" -v d84p="$TB_MYSQL_84_PRIOR_DIGEST" -v d84q="$TB_MYSQL_84_PREVIOUS_DIGEST" -v d84r="$TB_MYSQL_84_LATEST_DIGEST" -v d84s="$TB_MYSQL_84_FORMER_DIGEST" -v d84t="$TB_MYSQL_84_OLDER_DIGEST" -v sq="'" '
     function val(line,   v) {
       v = line
       sub(/^[[:space:]]*[A-Za-z]+:[[:space:]]*/, "", v)
@@ -593,7 +595,7 @@ _values_mysql_engine() {
       if (nil) { print "5.7"; exit 0 }
       if (!sawdigest) digest = d84
       if (!sawtag) tag = "8.4"
-      if (digest == d84 || digest == d84p || digest == d84q || digest == d84r || digest == d84s) e = "8.4"
+      if (digest == d84 || digest == d84p || digest == d84q || digest == d84r || digest == d84s || digest == d84t) e = "8.4"
       else if (digest == d57)  e = "5.7"
       else if (digest != "")   e = "unknown"
       else if (tag == "" || tag == "prod" || tag ~ /^5\.7/) e = "5.7"
