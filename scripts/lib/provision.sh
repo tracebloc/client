@@ -790,10 +790,17 @@ _provision_mint() {
   # Where this machine runs and what it is called (_machine_labels above), handed to
   # the create in its environment (a CLI that predates the variables ignores them).
   _registration_machine_facts
+  # The create is a 10-15 s backend round-trip with its output captured: say what the wait is for.
+  # The name is cut to fit 80 columns (a wrapped live line leaves its first row): 40 characters, 20 if non-ASCII.
+  local _live_name="$client_name" _live_max=40
+  [[ -z "$(printf '%s' "$_live_name" | LC_ALL=C tr -d '\000-\177')" ]] || _live_max=20
+  (( ${#_live_name} > _live_max )) && _live_name="${_live_name:0:_live_max-1}…"
+  tb_live "Registering ${_live_name}..."
   if ! ( umask 077
          TRACEBLOC_MACHINE_KIND="$_TB_REG_MACHINE_KIND" TRACEBLOC_CLOUD_PROVIDER="$_TB_REG_CLOUD_PROVIDER" \
            TRACEBLOC_HOST_OS="$_TB_REG_HOST_OS" TRACEBLOC_MACHINE_NAME="$_TB_MACHINE_NAME" \
            TRACEBLOC_CLIENT_PROVIDER="$_TB_CLIENT_PROVIDER" tracebloc "${_create_args[@]}" ) >"$_create_out" 2>&1; then  # set-u-safe: seeded with the client create verb
+    tb_live_stop   # the failure text below goes on a clean line
     cat "$_create_out" >>"${LOG_FILE:-/dev/null}" 2>/dev/null || true
     rm -f "$cred_file"   # remove any partial the failed create may have written
     _report_create_failure "$_create_out" "$client_location" "$client_location_source"
@@ -801,15 +808,13 @@ _provision_mint() {
     error_said "" "Couldn't provision the secure environment. Re-run to retry — full log: ${LOG_FILE:-the install log}."
   fi
   cat "$_create_out" >>"${LOG_FILE:-/dev/null}" 2>/dev/null || true
-  _show_create_notices "$_create_out"
   # A reconnect (the CLI reissued the existing client's credential) is handed
   # over like a mint; remember it so the summary below doesn't say "Registered".
   local _reconnected=0
   grep -q "Reconnecting this machine's existing client" "$_create_out" 2>/dev/null && _reconnected=1
-  rm -f "$_create_out"
-  [[ -f "$cred_file" ]] || error "client create did not write the credential file ($cred_file)."
+  [[ -f "$cred_file" ]] || { tb_live_stop; _show_create_notices "$_create_out"; rm -f "$_create_out"; error "client create did not write the credential file ($cred_file)."; }
 
-  _provision_take_credential "$cred_file" "$_reuse_ns" "$_reconnected"
+  _provision_take_credential "$cred_file" "$_reuse_ns" "$_reconnected" "$_create_out"
 }
 
 # provision_read_stdin_credential -- the Windows installer's client run hands this
@@ -915,9 +920,10 @@ _tb_untraced__provision_read_credential() {
 # it, and hands the client to the Helm step: the adopt branch, a mint, or, for an id
 # and a password with no namespace, a preset. REUSE_NS is the namespace the
 # pre-create check found installed here (it was announced then); RECONNECTED is 1
-# when the CLI reissued the existing client's credential.
+# when the CLI reissued the existing client's credential. CREATE_OUT, when set, is the
+# create's captured output: it ends the live wait and shows the create's notices.
 _provision_take_credential() {
-  local cred_file="$1" _reuse_ns="${2:-}" _reconnected="${3:-0}"
+  local cred_file="$1" _reuse_ns="${2:-}" _reconnected="${3:-0}" _create_out="${4:-}"
   # The secure-environment name set for this install (settings.sh resolved
   # TRACEBLOC_NAMESPACE into namespace), kept for a preset, which names none.
   local _set_ns="${namespace:-}"
@@ -932,6 +938,10 @@ _provision_take_credential() {
   _provision_read_credential "$cred_file" || read_rc=1
   rm -f "$cred_file"
   unset _PROVISION_CRED_FILE
+  if [[ -n "$_create_out" ]]; then   # a create's wait ends here: only a new registration with a readable credential says "Registered"
+    if [[ "$read_rc" -eq 0 && "$_reconnected" != 1 && "${TRACEBLOC_CLIENT_ADOPTED:-}" != 1 ]]; then tb_live_done "Registered"; else tb_live_stop; fi
+    _show_create_notices "$_create_out"; rm -f "$_create_out"
+  fi
   if [[ "$read_rc" -ne 0 ]]; then
     unset TRACEBLOC_CLIENT_ID TRACEBLOC_CLIENT_PASSWORD namespace TRACEBLOC_NAMESPACE TRACEBLOC_CLIENT_ADOPTED _PROVISION_CRED_OLD_NS
     if [[ -n "${TRACEBLOC_STDIN_CRED_FILE:-}" && "$cred_file" == "$TRACEBLOC_STDIN_CRED_FILE" ]]; then
