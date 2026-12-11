@@ -221,6 +221,7 @@ If you are an administrator yourself, Windows asks you once to allow it, and tha
 - inside the distro, what native k3s puts on a Linux machine, as the Linux section above lists it;
 - the `tracebloc` CLI, for the signed-in user only, in `%LOCALAPPDATA%\Programs\tracebloc` unless `TRACEBLOC_INSTALL_PREFIX` names another folder;
 - the install record `%USERPROFILE%\.tracebloc\install-record.json`, where `tracebloc delete` finds what to remove;
+- while the install is still finishing, the marker `%USERPROFILE%\.tracebloc\install-in-progress.json`, beside the record, so `tb doctor` can say an install is still running: `{"schema": 1, "started_at": "<RFC 3339 UTC>", "installer_version": "<x.y.z>", "state": "running" | "failed", "failed_step": "<name, when failed>"}`. The installer writes it when the core starts and removes it when the install has finished; after a failed install it stays, with `state` `failed` and the step.
 - the logon task `tracebloc-keepalive`, the signed-in user's own, set up without administrator rights. At each sign-in it starts the distro, with no window, and keeps it running.
 
 The installer installs no Docker Desktop, no winget packages and no k3d. `tracebloc delete` removes the logon task, then the distro, with everything inside it.

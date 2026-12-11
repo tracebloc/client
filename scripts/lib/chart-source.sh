@@ -190,7 +190,7 @@ _tb_chart_cosign() {
   [[ -n "$want" ]] || error_said "" "cosign ${TB_COSIGN_VERSION} publishes no checksum for cosign-${os}-${arch}."
   for c in "${TRACEBLOC_COSIGN:-}" "$(command -v cosign 2>/dev/null || true)"; do
     [[ -n "$c" && -f "$c" && -x "$c" ]] || continue
-    if _verify_sha256 "$want" "$c"; then _TB_COSIGN="$c"; return 0; fi
+    if _verify_sha256 "$want" "$c"; then _TB_COSIGN="$c"; export TRACEBLOC_COSIGN="$c"; return 0; fi
     log "Chart check: $c is not cosign ${TB_COSIGN_VERSION} for ${os}/${arch}."
   done
   _tb_chart_get "$base/cosign-${os}-${arch}" "$dir/cosign" \
@@ -204,6 +204,9 @@ _tb_chart_cosign() {
   _verify_sha256 "$want" "$dir/cosign" || error "System tool checksum verification failed"
   chmod +x "$dir/cosign"
   _TB_COSIGN="$dir/cosign"
+  # Hand it down: install_tracebloc_cli reuses a cosign by this checksum, so within one run it
+  # does not fetch the build again. The folder lives until the run ends (tb_scratch_dir).
+  export TRACEBLOC_COSIGN="$dir/cosign"
 }
 
 # _tb_chart_newest INDEX CHART -- "VERSION URL" of CHART's newest stable release in the

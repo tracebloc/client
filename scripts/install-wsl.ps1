@@ -1065,6 +1065,9 @@ function Invoke-WslInstall {
     # Its first start, and every sign-in's (section 3).
     Register-KeepaliveTask
     $step = 'core'
+    # The core starts: tb doctor can say an install is still finishing until the
+    # record below is saved (section 6).
+    $null = Write-InstallInProgressMarker
     # The host's CA roots, before the core's first download (S-W row 9).
     Add-WslHostRootTrust
     # The core, run twice, with the account steps between (section 5).
@@ -1072,6 +1075,7 @@ function Invoke-WslInstall {
   } catch {
     $recorded = $false
     if ($step -eq 'core') { $recorded = Save-HostInstallRecord -Kubeconfig (Get-HostKubeconfigTarget) -IfAny }
+    if ($step -eq 'core') { $null = Write-InstallInProgressMarker -State failed -FailedStep $step }
     Write-WslInstallLeft -Task:($step -eq 'core' -or $script:KeepaliveRegistered) -Recorded:$recorded
     throw
   }
@@ -1079,10 +1083,13 @@ function Invoke-WslInstall {
   # tracebloc delete removes.
   $recorded = Save-HostInstallRecord -Kubeconfig (Get-HostKubeconfigTarget) -IfAny:($rc -ne 0)
   if ($rc -ne 0) {
+    $null = Write-InstallInProgressMarker -State failed -FailedStep 'core'
     Write-WslInstallLeft -Task -Recorded:$recorded
     # The core has said why. 1, never its own code: 2 is the restart code.
     return 1
   }
+  # Finished: the record is saved (or said not to be), so nothing is still finishing.
+  Clear-InstallInProgressMarker
   # The user's own WSL memory cap, measured with the platform running. Advice only: it
   # never turns a finished install into a failure.
   try { Write-WslMemoryCapWarning } catch { Log "Memory: could not check WSL's memory cap ($($_.Exception.Message))." }

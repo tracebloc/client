@@ -28,12 +28,23 @@
 #  Invoke-WslInstall saves it after the client run (section 5), and after a stop
 #  past the logon task too, once the core's own record can be read, so that
 #  tracebloc delete finds what a failed install left.
+#
+#  The record is written only after the core finishes, later than the core's own
+#  report that the environment is online. So the installer also keeps a marker
+#  beside it, install-in-progress.json, for the CLI (tb doctor) to say that an
+#  install is still finishing: written when the core starts, removed once the
+#  install finished, and left with state "failed" and the step when it did not.
+#    {"schema": 1, "started_at": "<RFC 3339 UTC>", "installer_version": "<x.y.z>",
+#     "state": "running" | "failed", "failed_step": "<name, when failed>"}
+#  Best-effort: a marker that cannot be written or removed is never fatal.
 # =============================================================================
 
 # The record's place, as the schema's x-tracebloc-record.user-path names it: under
 # %USERPROFILE% on the host, under root's home in the distro, where the core runs.
 # Pester holds both to the schema.
 $HostRecordRelPath = '.tracebloc\install-record.json'
+# The install-in-progress marker, in the same folder as the record.
+$InstallMarkerRelPath = '.tracebloc\install-in-progress.json'
 $CoreRecordPath = '/root/.tracebloc/install-record.json'
 # The top-level fields the host record takes from the core's. The rest are the
 # host's own (user, updated_at, artefacts) or have no meaning on the host.
@@ -46,6 +57,18 @@ function Get-WslImportDir {
 
 function Get-HostRecordPath {
   return (Join-Path $env:USERPROFILE $HostRecordRelPath)
+}
+
+function Get-InstallMarkerPath {
+  return (Join-Path $env:USERPROFILE $InstallMarkerRelPath)
+}
+
+# The installer's version for the marker: the release the bootstrap resolved
+# (TRACEBLOC_INSTALL_REF, vX.Y.Z) as x.y.z, or '' when this run has none.
+function Get-InstallerVersionForMarker {
+  $ref = [string]$env:TRACEBLOC_INSTALL_REF
+  if ($ref -cmatch '^v?([0-9]+\.[0-9]+\.[0-9]+)$') { return $Matches[1] }
+  return ''
 }
 
 function Get-RecordTimestamp {
@@ -391,6 +414,48 @@ function Save-HostInstallRecord {
     Warn "This install could not be recorded in $(Get-HostRecordPath) ($($_.Exception.Message)). tracebloc delete will not find it; share this output with tracebloc support."
     return $false
   }
+}
+
+# Writes the install-in-progress marker: state 'running' when the core starts (the
+# default), or 'failed' with FailedStep. A failure keeps the first run's
+# started_at when the marker already says 'running'. Never fatal; returns whether
+# the marker was written.
+function Write-InstallInProgressMarker {
+  param([ValidateSet('running', 'failed')][string]$State = 'running', [string]$FailedStep = '')
+  $path = Get-InstallMarkerPath
+  try {
+    $started = Get-RecordTimestamp
+    $version = Get-InstallerVersionForMarker
+    if ($State -eq 'failed' -and (Test-Path -LiteralPath $path)) {
+      try {
+        $prior = Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+        if ($prior.started_at) { $started = [string]$prior.started_at }
+        if ($prior.installer_version) { $version = [string]$prior.installer_version }
+      } catch { }
+    }
+    $m = [ordered]@{ schema = 1; started_at = $started; installer_version = $version; state = $State }
+    if ($State -eq 'failed') { $m['failed_step'] = $FailedStep }
+    $dir = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $tmp = Join-Path $dir ('.install-in-progress.' + [guid]::NewGuid().ToString('N'))
+    try {
+      [IO.File]::WriteAllText($tmp, ($m | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+      Move-Item -LiteralPath $tmp -Destination $path -Force -ErrorAction Stop
+    } finally {
+      if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    return $true
+  } catch {
+    Log "Install marker: could not write $path ($($_.Exception.Message))."
+    return $false
+  }
+}
+
+# Removes the marker once the install finished. Never fatal.
+function Clear-InstallInProgressMarker {
+  $path = Get-InstallMarkerPath
+  try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } }
+  catch { Log "Install marker: could not remove $path ($($_.Exception.Message))." }
 }
 
 # =============================================================================
