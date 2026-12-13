@@ -345,7 +345,7 @@ function Get-ClientName {
     # No answer at all: this console can't be asked after all.
     if ($null -eq $typed) { Stop-ClientNameUnasked -Why $setWhy }
     $name = (ConvertTo-SanitizedInput -Value "$typed").Trim()
-    if (-not $name) { $name = $default }
+    if (-not $name -and $default) { $name = $default; Ok "Name: $name" }   # Enter: the default, named (the console echoed nothing)
     if (-not $name) { $why = 'A name is required'; continue }
     if (Test-NameHasLetter $name) { return $name }
     $why = "`"$name`" can't be used: a name needs at least one letter"

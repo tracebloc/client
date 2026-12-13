@@ -106,6 +106,7 @@ _release_service_count() {
 
 _download_services_progress() {
   local ns="$1"
+  _tb_services_still_downloading=""
   if [[ -n "${TRACEBLOC_SKIP_SERVICE_PROGRESS:-}" ]]; then return 0; fi
   has kubectl || return 0
   [[ -n "$ns" ]] || return 0
@@ -159,8 +160,9 @@ _download_services_progress() {
       printf '%s\n' "$fail_detail" | sed 's/^/      /'
       info "Likely a blocked registry, an untrusted TLS-inspection CA, or auth — see the diagnosis below." ;;
     downloading)
-      tb_live_done
-      info "Services are still downloading — they'll finish starting in the background." ;;
+      # Said on step e's "Installed" line, which follows: a line here would precede it.
+      _tb_services_still_downloading=1
+      tb_live_done ;;
     stalled)
       tb_live_done
       info "Services haven't started pulling yet — see the diagnosis below if this persists." ;;

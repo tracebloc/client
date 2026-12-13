@@ -883,16 +883,18 @@ install_client_helm() {
 
 # _installed_services_line NS -- step e's "Installing services..." ends with how many
 # services the release installed, the count its "Downloaded" line gave
-# (_release_service_count). With no count it stays "· Installing services...".
+# (_release_service_count), and that images still download if the pull progress left
+# them so. With no count it stays "· Installing services...".
 # Step e ends on this line: it says what helm did, never that tracebloc is installed.
 # Whether the install succeeded is step f's (wait_for_client_ready), and the summary
 # says it: a refused install must never have said "installed" first.
 _installed_services_line() {
-  local n
+  local n still="${_tb_services_still_downloading:+; images are still downloading in the background}"
   if n="$(_release_service_count "$1" 10s)"; then
-    tb_live_done "Installed · ${n} services"
+    tb_live_done "Installed · ${n} services${still}"
   else
     log "The release in $1 has no service this run could count."
     tb_live_done
+    [[ -z "$still" ]] || info "Images are still downloading in the background."
   fi
 }

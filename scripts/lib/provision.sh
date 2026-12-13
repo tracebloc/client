@@ -715,7 +715,7 @@ _provision_name_client() {
       fi
       [[ -n "$client_name" ]] && break       # captured a name (incl. a no-newline partial)
       [[ "$_name_read_ok" == 0 ]] && break    # EOF / no interactive input — asking again won't help
-      if [[ -n "$_name_default" ]]; then client_name="$_name_default"; break; fi   # Enter: the default
+      if [[ -n "$_name_default" ]]; then client_name="$_name_default"; success "Name: ${client_name}"; break; fi   # Enter: the default, named (the tty echoed nothing)
       _name_refused "A name is required."
     done
   fi
