@@ -1,0 +1,54 @@
+{{- /*
+  Artifact cache volume. Off by default; jobs-manager removes an experiment's
+  directory on every stop, a pause included. See
+  `artifactCache` in values.yaml.
+
+  The env key is refused rather than passed through: on its own it arms the
+  runtime's spawn and stop paths without the jobs-manager mount, so the
+  per-experiment directory is never pre-created or removed.
+*/ -}}
+{{- if hasKey (default dict .Values.env) "TRACEBLOC_ARTIFACT_CACHE_PVC" }}
+{{- fail "env.TRACEBLOC_ARTIFACT_CACHE_PVC is set by the chart from artifactCache: set artifactCache.enabled (and artifactCache.existingClaim for your own claim) instead, so jobs-manager also gets the /data/artifact-cache mount." }}
+{{- end }}
+{{- if and (include "tracebloc.artifactCacheEnabled" .) (not (default dict .Values.artifactCache).existingClaim) }}
+{{- $name := include "tracebloc.artifactCachePvc" . -}}
+{{- $storage := (default dict .Values.artifactCache).storage | default "20Gi" -}}
+{{- $hostPath := include "tracebloc.claimHostPath" (dict "root" . "claim" "artifact-cache") }}
+{{- if $hostPath }}
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ include "tracebloc.artifactCachePvName" . }}
+  labels:
+    {{- include "tracebloc.labels" . | nindent 4 }}
+spec:
+  storageClassName: {{ include "tracebloc.claimStorageClass" (dict "root" . "claim" "artifact-cache") }}
+  capacity:
+    storage: {{ $storage }}
+  accessModes:
+    - ReadWriteOnce
+  claimRef:
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+  hostPath:
+    path: {{ $hostPath }}
+    type: DirectoryOrCreate
+---
+{{- end }}
+{{- /* No "helm.sh/resource-policy: keep", unlike the logs and data claims: this
+     one holds model files, which must not outlive the release. */}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tracebloc.labels" . | nindent 4 }}
+spec:
+  storageClassName: {{ include "tracebloc.claimStorageClass" (dict "root" . "claim" "artifact-cache") }}
+  accessModes:
+    - {{ include "tracebloc.claimAccessMode" (dict "root" . "claim" "artifact-cache") }}
+  resources:
+    requests:
+      storage: {{ $storage }}
+{{- end }}

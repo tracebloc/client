@@ -102,7 +102,7 @@ in to MySQL with them instead of `edgeuser`. The `serviceDbAccounts` and
 ignored: the secure environment moves to the service accounts on its next
 upgrade, and the upgrade's notes name the value they ignored.
 
-Prod secure environments run the ingestor from the `0.12` line
+Prod secure environments run the ingestor from the `0.13` line (the `0.12` line until December 2026)
 (`images.ingestor.prodDigestServiceDb`), which reads FASTA folders, four-channel
 images, images of mixed sizes and tabular data with a text column. The older
 prod pin `images.ingestor.prodDigest` is gone, and a value stored under that name

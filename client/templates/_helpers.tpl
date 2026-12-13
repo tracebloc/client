@@ -385,8 +385,9 @@ client-pvc
   to the platform as the heartbeat's storage mode:
     hostpath       hostPath.enabled: every claim, MySQL's included, on a static
                    PV under hostPath.root.
-    job-data       jobData.path: data, logs and resume on the Mac's folder,
-                   MySQL and the egress record on the storage class.
+    job-data       jobData.path: data, logs, resume and artifact-cache on the
+                   Mac's folder, MySQL and the egress record on the storage
+                   class.
     storage-class  neither: every claim on the storage class.
   The two settings are refused together (tracebloc.jobDataRefusal). Nil-guarded
   for `--reuse-values` upgrades predating either key.
@@ -404,14 +405,15 @@ storage-class
 {{/*
   The hostPath a release claim's chart PV names, or "" when the claim has no
   chart PV and is on the storage class. Called as
-  (dict "root" $ "claim" "data|logs|resume|mysql|egress-record"); the claim's
-  word is also its folder's name.
+  (dict "root" $ "claim" "data|logs|resume|artifact-cache|mysql|egress-record");
+  the claim's word is also its folder's name.
     hostPath.enabled  every claim: data on tracebloc.clientDataHostPath, the rest
                       on <hostPath.root>/<release>/<claim> (bare metal and
                       native k3s), as before.
-    jobData.path      data, logs and resume on <jobData.path>/<release>/<claim>
-                      (the macOS node); mysql and egress-record, each with one
-                      writer the chart owns, stay on the storage class.
+    jobData.path      data, logs, resume and artifact-cache on
+                      <jobData.path>/<release>/<claim> (the macOS node); mysql
+                      and egress-record, each with one writer the chart owns,
+                      stay on the storage class.
   The two are refused together (tracebloc.jobDataRefusal).
 */}}
 {{- define "tracebloc.claimHostPath" -}}
@@ -539,6 +541,29 @@ client-logs-pvc
 
 {{- define "tracebloc.trainingResumePvName" -}}
 {{ include "tracebloc.fullname" . }}-training-resume-pv
+{{- end -}}
+
+{{/*
+  Artifact cache volume: the model files, tokenizers and weights a training pod
+  downloaded, kept by ETag across the experiment's cycles. Off by default, a
+  plain boolean (no per-environment map yet). "true" or "" so callers can gate
+  with `if (include ...)`.
+*/}}
+{{- define "tracebloc.artifactCacheEnabled" -}}
+{{- if (default dict .Values.artifactCache).enabled }}true{{ end -}}
+{{- end -}}
+
+{{/*
+  The claim jobs-manager names in TRACEBLOC_ARTIFACT_CACHE_PVC and mounts at
+  /data/artifact-cache, unless the operator brings their own
+  (`artifactCache.existingClaim`).
+*/}}
+{{- define "tracebloc.artifactCachePvc" -}}
+{{- (default dict .Values.artifactCache).existingClaim | default "artifact-cache-pvc" -}}
+{{- end -}}
+
+{{- define "tracebloc.artifactCachePvName" -}}
+{{ include "tracebloc.fullname" . }}-artifact-cache-pv
 {{- end -}}
 
 {{- define "tracebloc.mysqlPvc" -}}
@@ -755,7 +780,8 @@ tracebloc-resource-monitor-scc-{{ include "tracebloc.fullname" . }}
       (include "tracebloc.clientLogsPvName" .)
       (include "tracebloc.mysqlPvName" .)
       (include "tracebloc.egressRecordPvName" .)
-      (include "tracebloc.trainingResumePvName" .) -}}
+      (include "tracebloc.trainingResumePvName" .)
+      (include "tracebloc.artifactCachePvName" .) -}}
 {{- range $i, $n := $names }}{{ if $i }}, {{ end }}{{ $n | quote }}{{ end -}}
 {{- end }}
 
@@ -2938,8 +2964,8 @@ true
 {{- if $channel -}}
 {{- $channel -}}
 {{- else -}}
-{{- $fallbacks := dict "stg" "stg" "prod" "0.12" -}}
-{{- get $fallbacks $clientEnv | default "0.12" -}}
+{{- $fallbacks := dict "stg" "stg" "prod" "0.13" -}}
+{{- get $fallbacks $clientEnv | default "0.13" -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

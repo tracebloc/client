@@ -241,7 +241,7 @@ spec:
           - 'sh'
           - '-c'
           - |
-            for e in /data/shared:2777 /data/logs:3777{{ if (include "tracebloc.trainingResumeEnabled" .) }} /data/resume:3777{{ end }}; do
+            for e in /data/shared:2777 /data/logs:3777{{ if (include "tracebloc.trainingResumeEnabled" .) }} /data/resume:3777{{ end }}{{ if (include "tracebloc.artifactCacheEnabled" .) }} /data/artifact-cache:3777{{ end }}; do
               d=${e%:*}; want=${e#*:}
               # Two statements, never chained: the chmod is attempted even when the chown
               # is refused. Each records which call failed; neither is fatal.
@@ -272,6 +272,10 @@ spec:
         {{- if (include "tracebloc.trainingResumeEnabled" .) }}
         - name: training-resume
           mountPath: /data/resume
+        {{- end }}
+        {{- if (include "tracebloc.artifactCacheEnabled" .) }}
+        - name: artifact-cache
+          mountPath: /data/artifact-cache
         {{- end }}
       {{- end }}
       containers:
@@ -466,6 +470,14 @@ spec:
           - name: training-resume
             mountPath: /data/resume
           {{- end }}
+          {{- if (include "tracebloc.artifactCacheEnabled" .) }}
+          # Artifact cache: the same claim the training pods mount per
+          # experiment. jobs-manager pre-creates /data/artifact-cache/<pk>
+          # before a spawn and removes it on a stop; without this mount both
+          # are skipped.
+          - name: artifact-cache
+            mountPath: /data/artifact-cache
+          {{- end }}
         env:
         {{- include "tracebloc.proxyEnv" . | nindent 8 }}
         {{- include "tracebloc.telemetryOptOutEnvUnlessPassthrough" . | nindent 8 }}
@@ -544,6 +556,12 @@ spec:
         - name: TRACEBLOC_TRAINING_RESUME_ENABLED
           value: "1"
         {{- end }}
+        {{- end }}
+        {{- if (include "tracebloc.artifactCacheEnabled" .) }}
+        # Arms the artifact cache volume in jobs-manager. New setting,
+        # canonical name only.
+        - name: TRACEBLOC_ARTIFACT_CACHE_PVC
+          value: {{ include "tracebloc.artifactCachePvc" . | quote }}
         {{- end }}
         {{- if (include "tracebloc.stopKindSignalEnabled" .) }}
         # Training pods get the stop-kind file and stops
@@ -1244,5 +1262,10 @@ spec:
         - name: training-resume
           persistentVolumeClaim:
             claimName: {{ include "tracebloc.trainingResumePvc" . }}
+        {{- end }}
+        {{- if (include "tracebloc.artifactCacheEnabled" .) }}
+        - name: artifact-cache
+          persistentVolumeClaim:
+            claimName: {{ include "tracebloc.artifactCachePvc" . }}
         {{- end }}
       restartPolicy: Always

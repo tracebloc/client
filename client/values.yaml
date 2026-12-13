@@ -1654,10 +1654,10 @@ images:
     # half-done bump fails CI. Read that helper's comment before touching prod.
     channelTags:
       stg: "stg"
-      # 0.12 line: the first line that runs every task the CLI submits --
-      # FASTA folders (first in v0.11.1), multichannel images (v0.10.5),
-      # mixed image sizes (v0.10.0) and text-value stripping (v0.9.3). THIS
-      # FLOAT MOVES WITHOUT US: every 0.12.x patch lands on it.
+      # 0.13 line: the 0.12 line's tasks, plus reading a bare-stem
+      # `labels.csv` (`1079`, or an image named `0`) as text, so a dataset
+      # numbered that way ingests (first in v0.13.24). THIS FLOAT MOVES WITHOUT
+      # US: every 0.13.x patch lands on it.
       #
       # Do not restate the float's current version here. Any version written
       # into this comment is stale the moment the next release ships, and a
@@ -1667,7 +1667,7 @@ images:
       # and the digest-drift watch opens the pin PR when they part company.
       # Moving to a new line is a person's change: this value, the literal in
       # `tracebloc.ingestorTag` and ingestor_channel_tag_test.yaml together.
-      prod: "0.12"
+      prod: "0.13"
 
     # -- PROD REPRODUCIBILITY PIN — the digest every prod edge runs.
     #
@@ -1698,16 +1698,16 @@ images:
     # `pinnedImageLabels` entry. A check that fails keeps the watch red and
     # opens nothing (docs/SECURITY.md §4.1.1).
     #
-    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.12.9** — VERIFIED
-    # against ghcr.io 2026-11-13 by scripts/verify-ingestor-release.sh in the
-    # digest-drift watch: a linux/amd64 + linux/arm64 OCI image index, the
-    # digest the `0.12` float, the `0.12.9` tag and the v0.12.9 GitHub Release
-    # name, with one version and revision label on both platforms; revision
-    # 64443c0, on main and named by refs/tags/v0.12.9; SLSA provenance and a
-    # cosign keyless signature from data-ingestors' release-image.yml at
-    # refs/tags/v0.12.9. What the release changes is in its GitHub Release
-    # notes and in the pin PR, which the watch opened.
-    prodDigestServiceDb: "sha256:0896604268b1d03b5e862201d2d6a18a4e3e4fe1ac09b5521e37e6c967f1d012"
+    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.31** — VERIFIED
+    # against ghcr.io 2026-12-12 by tooling/verify-ingestor-release.sh, run by
+    # hand: a linux/amd64 + linux/arm64 OCI image index, the digest the `0.13`
+    # float, the `0.13.31` tag and the v0.13.31 GitHub Release name, with one
+    # version and revision label on both platforms; revision 577036b, on main
+    # and named by refs/tags/v0.13.31; SLSA provenance and a cosign keyless
+    # signature from data-ingestors' release-image.yml at refs/tags/v0.13.31.
+    # Moved onto the `0.13` line by hand (see `channelTags.prod`). What the
+    # release changes is in its GitHub Release notes.
+    prodDigestServiceDb: "sha256:60d068830ffc10521248e2b7e1f2263496420ba9e7d4bbc231aa80cec645c4e2"
 
     # -- What each chart-pinned ingestor image says about itself, keyed by its
     # digest. When the digest `tracebloc.ingestorDigest`
@@ -1736,8 +1736,8 @@ images:
     # disagrees with its image's labels, or when an entry names a digest no
     # chart pin uses. Moving a pin therefore means re-running the script.
     pinnedImageLabels:
-      "sha256:0896604268b1d03b5e862201d2d6a18a4e3e4fe1ac09b5521e37e6c967f1d012":
-        version: "0.12.9"
+      "sha256:60d068830ffc10521248e2b7e1f2263496420ba9e7d4bbc231aa80cec645c4e2":
+        version: "0.13.31"
         capabilities: "ingest:v1,layout:4,multi_label_text_classification:fasta,object_detection:manifestless,option:example,tabular_classification:wide-table,tabular_regression:wide-table,task:causal_language_modeling,task:embeddings,task:image_classification,task:keypoint_detection,task:masked_language_modeling,task:multi_label_text_classification,task:object_detection,task:semantic_segmentation,task:sentence_pair_classification,task:seq2seq,task:tabular_classification,task:tabular_regression,task:text_classification,task:text_regression,task:time_series_classification,task:time_series_forecasting,task:time_to_event_prediction,task:token_classification,text_classification:fasta,text_regression:fasta,time_series_forecasting:named-time-column,token_classification:fasta"
 
     # -- Whether `prodDigestServiceDb` applies on this edge. Default true, which means
@@ -2905,6 +2905,40 @@ trainingResume:
 trainingResumeEnabledByEnv:
   stg: true
   prod: true
+
+# ============================================================
+# Artifact cache volume
+# ============================================================
+# Keeps the model files, tokenizers and weights a training pod downloads on a
+# volume that outlives the pod, so the next cycle of the same experiment asks
+# for them with the copy's ETag and an unchanged file is not delivered again.
+# Like trainingResume, keeping model files past the pod is an exception to the
+# model-IP bound, so it is OFF until it is decided per environment; off, no
+# claim, mount or env of it renders.
+#
+# Retention, tighter than trainingResume's: jobs-manager deletes an
+# experiment's directory on every stop, a pause included, so the files live only
+# while the experiment runs; a resumed experiment downloads them once more.
+#
+# On, the chart:
+# - creates the PVC `artifact-cache-pvc` (or uses `existingClaim`), with the
+#   same access mode as the logs PVC (ReadWriteMany, or ReadWriteOnce on a
+#   hostPath single-node install): jobs-manager and the training pods share it;
+# - sets TRACEBLOC_ARTIFACT_CACHE_PVC on jobs-manager to that claim, so each
+#   training pod mounts only its own experiment's directory,
+#   `<claim>/<experiment_pk>`, at /data/artifact-cache/<pk>;
+# - mounts the same claim into jobs-manager at /data/artifact-cache, where it
+#   pre-creates each experiment's directory and removes it as above.
+# Set it here, not as env.TRACEBLOC_ARTIFACT_CACHE_PVC: rendering refuses the
+# env key, because on its own it arms the runtime without the jobs-manager
+# mount, so the directories are never created or removed.
+artifactCache:
+  enabled: false
+  # -- Use a claim you created yourself instead of the chart's. It must be
+  #    mountable by jobs-manager and every training pod at once.
+  existingClaim: ""
+  # -- Size of the chart-created claim.
+  storage: 20Gi
 
 # ============================================================
 # Stop-kind signal for pause

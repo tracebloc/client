@@ -11,14 +11,20 @@
 # last_deployed_revision: split the body on each record's leading
 # `{"revision":`, so a description (helm escapes its quotes) cannot forge one.
 _last_deployed_helm_revision() {
-  printf '%s' "$1" | tr -d '\n' | awk '{
+  _helm_revision_with_status "$1" deployed
+}
+
+# _helm_revision_with_status HISTORY STATUS -- the highest revision whose status is STATUS,
+# read from `helm history -o json` the same way (one awk, no jq); prints nothing when none.
+_helm_revision_with_status() {
+  printf '%s' "$1" | tr -d '\n' | awk -v want="$2" '{
     n = split($0, recs, /\{[ ]*"revision":[ ]*/)
     best = ""
     for (i = 2; i <= n; i++) {
       r = recs[i]
       if (match(r, /^[0-9][0-9]*/) == 0) continue
       rev = substr(r, 1, RLENGTH) + 0
-      if (r ~ /"status":[ ]*"deployed"/ && (best == "" || rev > best)) best = rev
+      if (r ~ ("\"status\":[ ]*\"" want "\"") && (best == "" || rev > best)) best = rev
     }
     if (best != "") print best
   }'
@@ -186,7 +192,8 @@ _tb_helm_deadline_s() {
 #     where its holder may be what the read timed out on: there it is read again
 #   pending-upgrade / pending-rollback → roll back to the last deployed revision,
 #                                        named from `helm history`;
-#                                        none in the history → refuse (return 1);
+#                                        none deployed → the newest superseded one;
+#                                        neither in the history → refuse (return 1);
 #                                        auto-upgrade Jobs that could not be listed
 #                                        → no rollback, said on screen; left to the
 #                                        bounded upgrade (return 0)
@@ -268,7 +275,7 @@ _recover_pending_helm_release() {
   local _sec=("$_rel" "$_ns" "$_mode" "${LOG_FILE:-/dev/null}" "$_jobs_unread")
   _rc=0
   if [[ "${#_TB_HELM_LOCK[@]}" -gt 0 ]]; then
-    _script="$(declare -f has _bounded _tb_bounded_bg _tb_bounded_wait _last_deployed_helm_revision _tb_recover_locked)" \
+    _script="$(declare -f has _bounded _tb_bounded_bg _tb_bounded_wait _last_deployed_helm_revision _helm_revision_with_status _tb_recover_locked)" \
       || error "The installer is missing a function its helm lock's recovery runs. Re-download the installer, then re-run."
     _verdict="$(${_TB_HELM_LOCK[@]+"${_TB_HELM_LOCK[@]}"} "$BASH" -c "${_script}"$'\n''_tb_recover_locked "$@"' tb-helm-recover "${_sec[@]}" 2>>"${LOG_FILE:-/dev/null}")" || _rc=$?  # set-u-safe: _sec holds the five words assigned above
   else
@@ -308,6 +315,10 @@ _recover_pending_helm_release() {
     rolled-back)
       info "Rolled '$_rel' back to its last deployed revision ($_vt)."
       log "Recovered '$_rel' from $_vs via helm rollback to revision $_vt."
+      ;;
+    rolled-back-superseded)
+      info "Rolled '$_rel' back to its newest earlier revision ($_vt): its history has no deployed one."
+      log "Recovered '$_rel' from $_vs via helm rollback to superseded revision $_vt (no deployed revision in the history)."
       ;;
     uninstalled)
       info "Cleared the half-finished release '$_rel'."
@@ -361,7 +372,10 @@ _recover_pending_helm_release() {
 #                             nothing done
 #   rolled-back STATUS REV    pending-upgrade/-rollback, rolled back to the last
 #                             deployed revision REV, named from `helm history`
-#   no-target STATUS          ... but the history names no deployed revision: refused
+#   rolled-back-superseded STATUS REV
+#                             ... the history names no deployed revision, so the newest
+#                             `superseded` one REV
+#   no-target STATUS          ... but the history names no deployed or superseded revision: refused
 #   rollback-failed STATUS REV
 #   uninstalled STATUS        pending-install (revision 1 never deployed: there is no
 #                             good revision, so the half-install goes; the chart's
@@ -389,8 +403,16 @@ _tb_recover_locked() {
     pending-upgrade|pending-rollback)
       if [ -n "${5:-}" ]; then echo "jobs-unread $s"; return 0; fi
       hist="$(_bounded 30 helm history "$1" -n "$2" -o json 2>/dev/null)" || hist=""
+      # What the release looked like when it was found, for the next occurrence.
+      { echo "helm history of '$1' ($s):"; printf '%s\n' "${hist:-<unreadable>}"
+        echo "helm status of '$1':"; printf '%s\n' "$out"; } >>"$4" 2>&1 || :
       target="$(_last_deployed_helm_revision "$hist")"
-      if [ -z "$target" ]; then echo "no-target $s"
+      if [ -z "$target" ]; then
+        # No deployed revision: the newest superseded one is the last that ran and was replaced.
+        target="$(_helm_revision_with_status "$hist" superseded)"
+        if [ -z "$target" ]; then echo "no-target $s"
+        elif helm rollback "$1" "$target" -n "$2" --wait --timeout 5m >>"$4" 2>&1; then echo "rolled-back-superseded $s $target"
+        else echo "rollback-failed $s $target"; fi
       elif helm rollback "$1" "$target" -n "$2" --wait --timeout 5m >>"$4" 2>&1; then echo "rolled-back $s $target"
       else echo "rollback-failed $s $target"; fi
       ;;

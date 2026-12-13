@@ -61,6 +61,7 @@ TB_DIAG_VALUES_KEEP="env.TRACEBLOC_ENV env.CLIENT_ENV
   gpu appleGpuRunner hostPath jobData storageClass pvc singleNode clusterScope namespace
   resources localApi selinux images networkPolicy.enabled egressProxy.enabled
   telemetryCollector.enabled autoUpgrade.enabled perExperimentDbCreds trainingResume
+  artifactCache
   perIngestionTablesByEnv trainingResumeEnabledByEnv perExperimentDbCredsByEnv
   narrowEdgeuserByEnv dropEdgeuserByEnv serviceDbAccountsByEnv ingestRunTokenByEnv
   bootstrapDbReparentByEnv rotateMysqlRootByEnv selfRotateMysqlRootByEnv"

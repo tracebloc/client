@@ -951,6 +951,29 @@
         "type": "boolean"
       }
     },
+    "artifactCache": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Artifact cache volume, off by default. On: a PVC shared by jobs-manager (at /data/artifact-cache) and training pods (per-experiment subPath) that keeps downloaded model files, tokenizers and weights across an experiment's cycles, and TRACEBLOC_ARTIFACT_CACHE_PVC on jobs-manager. jobs-manager deletes an experiment's directory on every stop, a pause included.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "existingClaim": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+          "default": "",
+          "description": "Name of a PVC you created; empty means the chart creates artifact-cache-pvc."
+        },
+        "storage": {
+          "type": "string",
+          "default": "20Gi",
+          "pattern": "^[0-9]+(Gi|Mi|Ti)$",
+          "description": "Size of the chart-created claim."
+        }
+      }
+    },
     "ingestionAuthz": {
       "type": "object",
       "description": "Authorization policy for POST /internal/submit-ingestion-run on jobs-manager. Rendered into the ingestion-authz ConfigMap.",

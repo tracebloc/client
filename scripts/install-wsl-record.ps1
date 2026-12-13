@@ -35,7 +35,14 @@
 #  install is still finishing: written when the core starts, removed once the
 #  install finished, and left with state "failed" and the step when it did not.
 #    {"schema": 1, "started_at": "<RFC 3339 UTC>", "installer_version": "<x.y.z>",
-#     "state": "running" | "failed", "failed_step": "<name, when failed>"}
+#     "state": "running" | "failed", "failed_step": "<name, when failed>",
+#     "pid": <the installer's process id>, "process_started_at": "<RFC 3339 UTC>"}
+#  pid and process_started_at name the installer's own process, so a reader can tell a
+#  live install from one that died without its catch (a closed window, a kill): a
+#  "running" marker is dead when no process has that pid and that start time (a
+#  recycled pid has another start time). Where the process cannot be read, or the
+#  marker has no process_started_at, "running" older than 2 h is dead
+#  (Test-InstallMarkerDead; the CLI reads the same schema).
 #  Best-effort: a marker that cannot be written or removed is never fatal.
 # =============================================================================
 
@@ -416,6 +423,52 @@ function Save-HostInstallRecord {
   }
 }
 
+# This installer process's start time, RFC 3339 UTC, or '' when it cannot be read.
+function Get-InstallerProcessStartedAt {
+  try {
+    return (Get-Process -Id $PID -ErrorAction Stop).StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+  } catch { return '' }
+}
+
+# The marker's liveness rule, the one the CLI applies: is a marker
+# that says "running" the trace of an install that died? $Marker is the parsed file.
+#   - not "running" (a failed install says so itself): not dead.
+#   - a process with the marker's pid and start time (within 2 s: the stamp has whole
+#     seconds): alive. No such process, or one that started at another time (the pid
+#     was reused): dead.
+#   - the process cannot be read, or the marker has no pid or process_started_at:
+#     dead once started_at is more than 2 h old ($MarkerStaleAfterHours).
+#   - a started_at that cannot be read: not dead.
+$MarkerStaleAfterHours = 2
+# A marker timestamp as UTC, or $null. ConvertFrom-Json (PowerShell 7) has already made a
+# DateTime of it, whose string form follows the current culture: take that as it is, and
+# parse only a string (written in the invariant form).
+function ConvertTo-MarkerUtc($Value) {
+  if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+  if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
+  $t = [DateTime]::MinValue
+  $style = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+  if ([DateTime]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $style, [ref]$t)) { return $t }
+  return $null
+}
+function Test-InstallMarkerDead {
+  param([Parameter(Mandatory)]$Marker, [DateTime]$Now = [DateTime]::UtcNow)
+  if ([string]$Marker.state -ne 'running') { return $false }
+  $markerPid = 0
+  $expected = ConvertTo-MarkerUtc $Marker.process_started_at
+  if ([int]::TryParse([string]$Marker.pid, [ref]$markerPid) -and $markerPid -gt 0 -and $expected) {
+    $proc = Get-Process -Id $markerPid -ErrorAction SilentlyContinue
+    if (-not $proc) { return $true }
+    try {
+      $actual = $proc.StartTime.ToUniversalTime()
+      return ([Math]::Abs(($actual - $expected).TotalSeconds) -gt 2)
+    } catch { }   # the process is there but its start time is not readable: fall back to the age
+  }
+  $started = ConvertTo-MarkerUtc $Marker.started_at
+  if (-not $started) { return $false }
+  return (($Now.ToUniversalTime() - $started).TotalHours -gt $MarkerStaleAfterHours)
+}
+
 # Writes the install-in-progress marker: state 'running' when the core starts (the
 # default), or 'failed' with FailedStep. A failure keeps the first run's
 # started_at when the marker already says 'running'. Never fatal; returns whether
@@ -434,6 +487,10 @@ function Write-InstallInProgressMarker {
       } catch { }
     }
     $m = [ordered]@{ schema = 1; started_at = $started; installer_version = $version; state = $State }
+    # This process: what tells a live install from a dead one (Test-InstallMarkerDead).
+    $m['pid'] = $PID
+    $procStart = Get-InstallerProcessStartedAt
+    if ($procStart) { $m['process_started_at'] = $procStart }
     if ($State -eq 'failed') { $m['failed_step'] = $FailedStep }
     $dir = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
