@@ -654,14 +654,18 @@ _mac_ct_runner_after_install_wait() {
 }
 
 # _mac_ct_node_answers KCFG -- the node's API server and its readiness probe: 0 it answers,
-# 1 it is down (the transport failed: kubectl's "Unable to connect to the server"), 2 cannot
-# tell (a timeout of the bound, a denied request, no kubectl): "could not tell" is never "no".
+# 1 it is down (refused or unreachable: kubectl's "Unable to connect to the server"), 2 cannot
+# tell (a timeout, of the bound or inside kubectl, which shares that prefix and means slow, not
+# down; a denied request; no kubectl): "could not tell" is never "no".
 TRACEBLOC_MAC_CT_AFTER_INSTALL_PROBE_EVERY_S=5
 _mac_ct_node_answers() {
   local out rc=0
   out="$(_bounded 10 kubectl --kubeconfig "$1" get --raw=/readyz --request-timeout=5s </dev/null 2>&1)" || rc=$?
   [[ "$rc" -ne 0 ]] || return 0
-  [[ "$out" == *"Unable to connect to the server"* ]] && return 1
+  case "$out" in
+    *[Tt]imeout*|*[Tt]imed\ out*|*"deadline exceeded"*|*"request canceled"*) return 2 ;;
+    *"Unable to connect to the server"*) return 1 ;;
+  esac
   return 2
 }
 
