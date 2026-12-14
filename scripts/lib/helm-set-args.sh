@@ -316,16 +316,16 @@ _collector_set_args() {
 }
 
 # _edge_identity_set_args NS [CLIENT_ID] -- telemetryCollector.identity.edgeId and
-# .accountId, each one --set-string pair, into _TB_IDENTITY_ARGS (an array, bash-3.2 safe): the numeric row id
+# .accountId (the account's key), each one --set-string pair, into _TB_IDENTITY_ARGS (an array, bash-3.2 safe): the numeric row id
 # of THIS edge in `tracebloc client list --plain`, its first field, on the line that names
 # the edge by `namespace=NS` or by a last field `username=CLIENT_ID`. Never the clientId
 # (that is the edge's username, not its edge id), never a guess: a list that cannot be
 # read (or not answered within TB_CLIENT_LIST_TIMEOUT, 20s), an edge that is not on it, or a
 # first field that is not all digits passes NOTHING,
 # so the chart stamps nothing and a reconcile keeps whatever the release stored. Each
-# value stands alone: an unread edge id does not hold back the account id, nor the reverse.
+# value stands alone: an unread edge id does not hold back the account, nor the reverse.
 _edge_identity_set_args() {
-  local ns="${1:-}" cid="${2:-}" out id="" acct=""
+  local ns="${1:-}" cid="${2:-}" out id="" acct="" kv what=key
   _TB_IDENTITY_ARGS=()
   command -v tracebloc >/dev/null 2>&1 || return 0
   if [[ -n "$ns" || -n "$cid" ]]; then
@@ -345,16 +345,26 @@ _edge_identity_set_args() {
     _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.identity.edgeId=$(_helm_set_string_escape "$id")")
     log "The collector's edge id: ${id}, from the tracebloc client list."
   fi
-  # The account id: the one `account_id=<n>` line of `tracebloc auth status --plain`
-  # (userinfo's account_id). A CLI that predates it, a sign-in it cannot verify, or
-  # anything but one all-digits value passes nothing.
+  # The account: the one `account_key=` line of `tracebloc auth status --plain`, twelve
+  # URL-safe characters, never all digits. Only a CLI that prints no key line (older than
+  # 0.14.86, or a backend without keys) falls back to its one all-digits `account_id=` line.
+  # A repeated, empty or garbled value passes nothing, and a bad key never falls back.
   out="$(_bounded "${TB_CLIENT_LIST_TIMEOUT:-20}" tracebloc auth status --plain 2>/dev/null </dev/null)" || out=""
-  acct="$(awk -F= '$1 == "account_id" && $2 ~ /^[0-9]+$/ { n++; v = $2 } END { if (n == 1) print v }' <<<"$out")"
-  if [[ "$acct" =~ ^[0-9]+$ ]]; then
+  kv="$(_auth_status_value account_key "$out")"
+  if [[ "${kv%% *}" == 0 ]]; then what=id; kv="$(_auth_status_value account_id "$out")"; fi
+  if [[ "${kv%% *}" == 1 ]]; then acct="${kv#* }"; fi
+  if { [[ "$what" == key && "$acct" =~ ^[A-Za-z0-9_-]{12}$ && ! "$acct" =~ ^[0-9]+$ ]]; } ||
+    { [[ "$what" == id && "$acct" =~ ^[0-9]+$ ]]; }; then
     _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.identity.accountId=$(_helm_set_string_escape "$acct")")
-    log "The collector's account id: ${acct}, from tracebloc auth status."
+    log "The collector's account ${what}: ${acct}, from tracebloc auth status."
   fi
   return 0
+}
+
+# _auth_status_value NAME TEXT -- "<count> <value>": how many lines of TEXT start `NAME=`,
+# and the rest of the last such line, verbatim (a key may start with `-`). Pure.
+_auth_status_value() {
+  awk -v k="$1=" 'index($0, k) == 1 { n++; v = substr($0, length(k) + 1) } END { print n + 0 " " v }' <<<"$2"
 }
 
 # _mac_node_storage_steps -- on the macOS node (native k3s on a Mac), before helm: the

@@ -2539,7 +2539,7 @@
             "accountId": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_.:-]{0,64}$",
-              "description": "The account id the edge belongs to, as a string. A bare token, so it cannot break out of the OTTL string it is rendered into."
+              "description": "The key of the account the edge belongs to (an older CLI's account id when it prints no key), as a string. A bare token, so it cannot break out of the OTTL string it is rendered into."
             }
           },
           "additionalProperties": false

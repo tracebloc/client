@@ -344,7 +344,8 @@ data:
                 THE KEYS ARE THE ONES THE HARNESS MATCHES
                 (harness/insights_digest.py EDGE_ID_KEYS / ACCOUNT_KEYS):
                 `tracebloc.edge.id` is the numeric edge id of the dashboard's client row
-                and `tracebloc.tenant.account_id` is the account id. NEVER `clientId`:
+                and `tracebloc.tenant.account_id` is the account's key (an older CLI's
+                account id). NEVER `clientId`:
                 that is the edge's username, a different string from the edge id, and
                 under an edge key it would attribute the record to another edge.
 
