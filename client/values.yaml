@@ -3479,9 +3479,9 @@ egressGate:
   flopsHttp: false
   # Whether the gate sends a training's status, cycle, epoch and inference reports
   # to the tracebloc API over HTTPS, under this client's login, instead of the
-  # Service Bus queue. Off by default; turn it on only when the platform accepts
-  # reports there.
-  experimentReportsHttp: false
+  # Service Bus queue. On by default; false sends them to the queue, which a
+  # platform that refuses queue reports will not accept.
+  experimentReportsHttp: true
   record:
     # The `record` container serves the record read-only, to the owner, through
     # the Kubernetes API's service proxy. Idle unless the owner reads it, so it
