@@ -1698,16 +1698,16 @@ images:
     # `pinnedImageLabels` entry. A check that fails keeps the watch red and
     # opens nothing (docs/SECURITY.md §4.1.1).
     #
-    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.33** — VERIFIED
-    # against ghcr.io 2026-12-14 by scripts/verify-ingestor-release.sh in the
+    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.34** — VERIFIED
+    # against ghcr.io 2026-12-15 by scripts/verify-ingestor-release.sh in the
     # digest-drift watch: a linux/amd64 + linux/arm64 OCI image index, the
-    # digest the `0.13` float, the `0.13.33` tag and the v0.13.33 GitHub Release
+    # digest the `0.13` float, the `0.13.34` tag and the v0.13.34 GitHub Release
     # name, with one version and revision label on both platforms; revision
-    # 7949337, on main and named by refs/tags/v0.13.33; SLSA provenance and a
+    # de8403b, on main and named by refs/tags/v0.13.34; SLSA provenance and a
     # cosign keyless signature from data-ingestors' release-image.yml at
-    # refs/tags/v0.13.33. What the release changes is in its GitHub Release
+    # refs/tags/v0.13.34. What the release changes is in its GitHub Release
     # notes and in the pin PR, which the watch opened.
-    prodDigestServiceDb: "sha256:d321fd05ac057e3865a0ab838a8ef0cacfe76a42c55faeb1be534e8e7ebc6a2e"
+    prodDigestServiceDb: "sha256:0521edffab7f259a0740956b3b010515bf8d9a27fc32f9d5f5e630405983cac5"
 
     # -- What each chart-pinned ingestor image says about itself, keyed by its
     # digest. When the digest `tracebloc.ingestorDigest`
@@ -1736,8 +1736,8 @@ images:
     # disagrees with its image's labels, or when an entry names a digest no
     # chart pin uses. Moving a pin therefore means re-running the script.
     pinnedImageLabels:
-      "sha256:d321fd05ac057e3865a0ab838a8ef0cacfe76a42c55faeb1be534e8e7ebc6a2e":
-        version: "0.13.33"
+      "sha256:0521edffab7f259a0740956b3b010515bf8d9a27fc32f9d5f5e630405983cac5":
+        version: "0.13.34"
         capabilities: "ingest:v1,layout:4,multi_label_text_classification:fasta,object_detection:manifestless,option:example,tabular_classification:wide-table,tabular_regression:wide-table,task:causal_language_modeling,task:embeddings,task:image_classification,task:keypoint_detection,task:masked_language_modeling,task:multi_label_text_classification,task:object_detection,task:semantic_segmentation,task:sentence_pair_classification,task:seq2seq,task:tabular_classification,task:tabular_regression,task:text_classification,task:text_regression,task:time_series_classification,task:time_series_forecasting,task:time_to_event_prediction,task:token_classification,text_classification:fasta,text_regression:fasta,time_series_forecasting:named-time-column,token_classification:fasta"
 
     # -- Whether `prodDigestServiceDb` applies on this edge. Default true, which means
