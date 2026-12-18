@@ -254,9 +254,11 @@ _credential_changed_under_pods() {
 detect_installed_client() {
   # shellcheck disable=SC2034  # INSTALLED_CLIENT_RELEASE is consumed cross-file by assess.sh
   INSTALLED_CLIENT_ID=""; INSTALLED_CLIENT_NS=""; INSTALLED_CLIENT_RELEASE=""; INSTALLED_CLIENT_UNKNOWN=0
+  # shellcheck disable=SC2034  # INSTALLED_CLIENT_STAGE_*: consumed cross-file by assess.sh
+  INSTALLED_CLIENT_STAGE_REL=""; INSTALLED_CLIENT_STAGE_NS=""
   # No helm => nothing helm-installed here; a genuine (documented) "no client".
   has helm || return 0
-  local _rel _ns _id _list _unreadable=0
+  local _rel _ns _id _list _unreadable=0 _values_failed=0 _noid=0 _noid_rel="" _noid_ns=""
   # Capture `helm list`'s exit code: a FAILED enumeration (wedged/unreachable API,
   # kubeconfig glitch) must NOT read as "no client here" — that fails OPEN and lets
   # a re-install silently overwrite an existing client. `helm list` returns 0 with
@@ -268,7 +270,9 @@ detect_installed_client() {
   # set — deployed, failed, and every wedge state (pending-*, uninstalling) that
   # _recover_pending_helm_release knows how to clear — so a killed-mid-flight client
   # stays visible and the one-client guard can't wave through an overwrite.
-  if ! _list="$(helm list -A --deployed --failed --pending --uninstalling 2>/dev/null)"; then
+  # Both helm reads are bounded: a wedged API must read as UNKNOWN, never hang the gate,
+  # the --force stage read or the recheck that call this (a timeout exits 124, non-zero).
+  if ! _list="$(_bounded "${TB_HELM_LIST_TIMEOUT:-20}" helm list -A --deployed --failed --pending --uninstalling 2>/dev/null)"; then
     INSTALLED_CLIENT_UNKNOWN=1; return 0
   fi
   while read -r _rel _ns; do
@@ -277,7 +281,7 @@ detect_installed_client() {
     # read inside the pipe: no file an interrupted run would leave behind, and no
     # variable a trace would print. pipefail: a helm that fails is an unreadable
     # client. _extract_yaml_value's grep reads to EOF, so helm is never SIGPIPE'd. house-rules: ignore=pipefail
-    if _id="$(set -o pipefail; helm get values "$_rel" -n "$_ns" 2>/dev/null </dev/null | _extract_yaml_value - clientId)"; then
+    if _id="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$_rel" -n "$_ns" 2>/dev/null </dev/null | _extract_yaml_value - clientId)"; then
       # VALUES READABLE BUT NO clientId IS NO LONGER "not a client":
       # clientId stopped being `required` and the chart now tells
       # operators to drop it from release values once the Secret carries it — so
@@ -296,18 +300,30 @@ detect_installed_client() {
       [[ -n "$_id" ]] && { INSTALLED_CLIENT_ID="$_id"; INSTALLED_CLIENT_NS="$_ns"; INSTALLED_CLIENT_RELEASE="$_rel"; break; }
       # A client-chart release with no id in EITHER place is a client we cannot
       # NAME, not an absent one. Record it and keep scanning; if nothing else
-      # names one, the fail-closed check below reports UNKNOWN.
-      _unreadable=1
+      # names one, the fail-closed check below reports UNKNOWN. Its release and
+      # namespace are kept (_noid_*): its values WERE read, so its stage can be too.
+      _unreadable=1; _noid=$((_noid + 1)); _noid_rel="$_rel"; _noid_ns="$_ns"
     else
       # Couldn't read THIS client release's values -> an UNIDENTIFIABLE client.
       # Record it and keep scanning (a later release may give a definitive id);
       # if none does, fail closed below rather than read it as "no client here".
-      _unreadable=1
+      _unreadable=1; _values_failed=1
     fi
   done < <(printf '%s\n' "$_list" | awk '/[[:space:]]client-[0-9]/ { print $1, $2 }')
   # A client release existed but we couldn't read its clientId, and no OTHER
   # release gave a definitive id -> unknown (fail closed).
   [[ -z "$INSTALLED_CLIENT_ID" && "$_unreadable" == 1 ]] && INSTALLED_CLIENT_UNKNOWN=1
+  # UNKNOWN because of ONE release whose values were readable but named no id (and no
+  # other release's values failed): its stage is still readable, so the stage gate
+  # (assess.sh) may compare it. INSTALLED_CLIENT_NS stays empty: the id guards keep
+  # failing closed on UNKNOWN exactly as before. Two id-less releases, or any
+  # unreadable one, name no single release to compare: the stage stays unread.
+  if [[ "$INSTALLED_CLIENT_UNKNOWN" == 1 && "$_values_failed" == 0 && "$_noid" == 1 ]]; then
+    # shellcheck disable=SC2034,SC2030  # consumed cross-file by assess.sh
+    INSTALLED_CLIENT_STAGE_REL="$_noid_rel"
+    # shellcheck disable=SC2034
+    INSTALLED_CLIENT_STAGE_NS="$_noid_ns"
+  fi
   return 0
 }
 

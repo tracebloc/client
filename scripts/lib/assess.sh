@@ -310,6 +310,51 @@ _assess_gpu_request_unsupported() {
       | grep -Ec "${_re}${_gpu}\.com/gpu" >/dev/null )
 }
 
+# _assess_stage_label STAGE — the stage as a person says it: stg is staging.
+_assess_stage_label() {
+  case "$1" in
+    stg) printf 'staging' ;;
+    *)   printf '%s' "$1" ;;
+  esac
+}
+
+# _assess_stage_mismatch NS — true when the release in NS was installed for another
+# stage than this run's (tb_client_env, unset meaning prod), in either direction; it
+# then sets INSTALL_STATE=refused and ASSESS_STAGE_SEEN="<installed> <this
+# run's>", which assess_existing_install ends the run on. The stage
+# is the release's stored one alone (_assess_release_client_env): the install record
+# carries none. A release whose values cannot be read (a failed or timed-out helm) is
+# refused too, as INSTALL_STATE_REASON=stage-unread: a stage that cannot be compared is
+# no match, or a later read that succeeds would upgrade the other stage's client in place.
+_assess_stage_mismatch() {
+  local ns="$1" rel rel_env run_env
+  rel="${2:-${INSTALLED_CLIENT_RELEASE:-$ns}}"
+  rel_env="$(_assess_release_client_env "$rel" "$ns")" || {
+    INSTALL_STATE="refused"; INSTALL_STATE_REASON="stage-unread"; return 0
+  }
+  run_env="$(tb_client_env)"; run_env="${run_env:-prod}"
+  [[ "$rel_env" != "$run_env" ]] || return 1
+  ASSESS_STAGE_SEEN="$(_assess_stage_label "$rel_env") $(_assess_stage_label "$run_env")"
+  INSTALL_STATE="refused"; INSTALL_STATE_REASON="stage-differs"
+}
+
+# _assess_refuse_stage_mismatch — end the run on INSTALL_STATE=refused, naming
+# both stages. A stage is never switched in place, and no path of this run, --force
+# included, may treat that machine as its own: remove it, then install the other stage.
+_assess_refuse_stage_mismatch() {
+  if [[ "${INSTALL_STATE_REASON:-}" == stage-unread ]]; then
+    log "assess: a tracebloc client is installed here but its stage could not be read; refusing."
+    error_said "Couldn't read which stage the client installed on this machine belongs to" \
+      "tracebloc won't install over a client it can't compare with this command. Usually the cluster API is briefly unreachable: check it and run the command again."
+    return 0
+  fi
+  local rel_env="${ASSESS_STAGE_SEEN%% *}" run_env="${ASSESS_STAGE_SEEN##* }"
+  log "assess: this machine runs a ${rel_env} client and this run installs a ${run_env} one; refusing."
+  tb_fail_next "To keep it, run the ${rel_env} install command.\nTo install a ${run_env} client instead, remove this one first, then run the ${run_env} command again:" "tracebloc login && tracebloc delete"
+  error_said "This machine runs a ${rel_env} client, and this command installs a ${run_env} client" \
+    "tracebloc runs one secure environment per machine and never switches its stage in place."
+}
+
 # _assess_classify_release — the reads once k3s runs: the tracebloc release, a wedged helm op, the credential, the workloads, the
 # CLI and the GPU request, through helm and kubectl on the current context, which
 # _assess_classify_k3s names. Sets INSTALL_STATE (+ INSTALL_STATE_REASON),
@@ -325,9 +370,28 @@ _assess_classify_release() {
     ns="$INSTALLED_CLIENT_NS"
   fi
   if [[ -z "$ns" ]]; then
+    # A client release that helm listed but whose values could not be read is a client
+    # whose stage is unknown, not an absent one (detect_installed_client's UNKNOWN).
+    if [[ "${INSTALLED_CLIENT_UNKNOWN:-0}" == 1 ]]; then
+      # Only the id was unreadable (values read, no clientId, no Secret read): the release
+      # is still known, so its stage is compared; a mismatch refuses, a match goes on as
+      # before (the Helm step's own guard still fails closed on the unknown id). Anything
+      # else unread stays stage-unread.
+      if [[ -n "${INSTALLED_CLIENT_STAGE_NS:-}" ]]; then
+        _assess_stage_mismatch "$INSTALLED_CLIENT_STAGE_NS" "${INSTALLED_CLIENT_STAGE_REL:-}" && return 0
+      else
+        INSTALL_STATE="refused"; INSTALL_STATE_REASON="stage-unread"
+        return 0
+      fi
+    fi
     INSTALL_STATE="fresh"; INSTALL_STATE_REASON="cluster-no-release"
     return 0
   fi
+
+  # A release of another stage than this run's is read before any healthy or degraded
+  # path; `stage-only` (the --force path) reads nothing else.
+  _assess_stage_mismatch "$ns" && return 0
+  [[ "${1:-}" != stage-only ]] || return 0
 
   # A pending-* wedge (killed helm op) usually keeps its prior revision Ready,
   # so it would fast-path to healthy and skip recovery. Degrade so the normal flow
@@ -436,9 +500,10 @@ _assess_classify_release() {
 # user's own. With KUBECONFIG unset, k3s's kubectl reads root's k3s.yaml, never the
 # user's kubeconfig, so the merge's target is named then (_native_k3s_kubeconfig_target).
 _assess_classify_k3s() {
+  local mode="${1:-}"
   INSTALL_STATE="fresh"; INSTALL_STATE_REASON="no-cluster"; ASSESS_CHART_HAVE=""
   _native_k3s_files_here || return 0
-  local state rc=0 ctx pin
+  local state rc=0
   state="$(_native_k3s_run_state)" || rc=$?
   case "$rc" in
     0) : ;;
@@ -446,26 +511,78 @@ _assess_classify_k3s() {
     *) log "assess: native k3s: 'systemctl is-active k3s' answered '${state:-nothing}', so its state is not read."
        INSTALL_STATE="degraded"; INSTALL_STATE_REASON="cluster-indeterminate"; return 0 ;;
   esac
+  _assess_k3s_pinned "$mode"
+}
+
+# _assess_k3s_pinned [MODE] — the reads on the native k3s context, named by a one-line
+# kubeconfig that is removed once they are done (see above). Shared by the Linux
+# classification and the Mac's stage read, which has no k3s files or systemd to read first.
+_assess_k3s_pinned() {
+  local mode="${1:-}" ctx pin recorded=""
   ctx="$(_native_k3s_context)"
+  # A re-run that does not repeat TRACEBLOC_CLUSTER_NAME names the default cluster, but the
+  # machine's client may be on the cluster the install record names (the bootstrap reads it
+  # the same way): read that one, so the stage of a non-default cluster is compared, not
+  # skipped. This run's own name wins.
+  if [[ -z "${TRACEBLOC_CLUSTER_NAME:-}" ]]; then
+    recorded="$(sed -n 's/^  "cluster_name": "\([^"]*\)",\{0,1\}$/\1/p' "${TRACEBLOC_RECORD_HOME:-${HOME:-}}/.tracebloc/install-record.json" 2>/dev/null </dev/null | sed -n 1p)" || recorded=""
+    [[ -z "$recorded" ]] || ctx="k3s-${recorded}"
+  fi
   pin="$(mktemp "${TMPDIR:-/tmp}/tracebloc-assess-ctx-XXXXXX" 2>/dev/null)" || pin=""
   if [[ -z "$pin" ]] || ! printf 'apiVersion: v1\nkind: Config\ncurrent-context: %s\n' "$ctx" >"$pin"; then
     [[ -z "$pin" ]] || rm -f "$pin"
     log "assess: native k3s: no temporary file to name context ${ctx} in, so its release is not read."
     INSTALL_STATE="degraded"; INSTALL_STATE_REASON="cluster-indeterminate"; return 0
   fi
-  KUBECONFIG="${pin}:${KUBECONFIG:-$(_native_k3s_kubeconfig_target)}" HELM_KUBECONTEXT="$ctx" _assess_k3s_on_context "$ctx"
+  KUBECONFIG="${pin}:${KUBECONFIG:-$(_native_k3s_kubeconfig_target)}" HELM_KUBECONTEXT="$ctx" _assess_k3s_on_context "$ctx" "$mode"
   rm -f "$pin"
 }
 
 # _assess_k3s_on_context CTX — the API on context CTX (cluster.sh's _api_answers,
-# bounded per request), then the release reads. Called with KUBECONFIG naming CTX
-# current, by _assess_classify_k3s.
-_assess_k3s_on_context() {
+# bounded per request), then the release reads (MODE stage-only: the release's stage
+# alone). Called with KUBECONFIG naming CTX current, by _assess_classify_k3s.
+_assess_k3s_on_context() {   # CTX [MODE]
   if ! _api_answers "$1"; then
     log "assess: native k3s: the API did not answer on context $1 (or the kubeconfig has no such context), so its release is not read."
     INSTALL_STATE="degraded"; INSTALL_STATE_REASON="cluster-indeterminate"; return 0
   fi
-  _assess_classify_release
+  _assess_classify_release "${2:-}"
+}
+
+# _assess_forced_stage_check — the one read a --force run keeps, and the one the install
+# repeats once the cluster is up (assess_stage_recheck): the stage of the native k3s
+# release. On Linux through the host's k3s (_assess_classify_k3s); on a Mac through the
+# kube-context of the node in Apple's VM, which has no systemd or k3s files to read first
+# (_assess_k3s_pinned). Not the WSL client run, which the cluster run before it assessed.
+# Ends the run on a mismatch or an unreadable release stage; a cluster that does not answer is no mismatch.
+_assess_forced_stage_check() {
+  [[ "$(tb_wsl_phase 2>/dev/null)" != "client" ]] || return 0
+  [[ "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "k3s" ]] || return 0
+  case "${OS:-$(uname -s 2>/dev/null)}" in
+    Linux)  _assess_classify_k3s stage-only ;;
+    Darwin) INSTALL_STATE="fresh"; _assess_k3s_pinned stage-only ;;
+    *)      return 0 ;;
+  esac
+  [[ "${INSTALL_STATE:-}" != refused ]] || _assess_refuse_stage_mismatch
+  # A run that did not assess says no reason (the WSL handover reads it), never the read's.
+  unset INSTALL_STATE INSTALL_STATE_REASON
+  return 0
+}
+
+# assess_stage_recheck — the stage read again once step c has the cluster running, ahead of
+# the registration and the Helm upgrade. The gate reads only a cluster that answers, so a
+# machine whose k3s was stopped or not answering (cluster-stopped, cluster-indeterminate)
+# passed it unread, and step c started it: the release is readable now, and a run of the
+# other stage ends here, before anything is written to it. Same reads and refusal as the
+# --force path. A gate that already ended the run on a mismatch never gets here.
+assess_stage_recheck() {
+  # The gate's verdict (the WSL handover reads it) is the gate's: the recheck leaves it as it was.
+  local saved
+  saved="$(declare -p INSTALL_STATE INSTALL_STATE_REASON ASSESS_CHART_HAVE 2>/dev/null)" || true
+  _assess_forced_stage_check
+  unset INSTALL_STATE INSTALL_STATE_REASON ASSESS_CHART_HAVE
+  [[ -z "$saved" ]] || eval "${saved//declare -- /}"
+  return 0
 }
 
 # assess_existing_install — the gate. Called from main() after print_banner and
@@ -473,9 +590,11 @@ _assess_k3s_on_context() {
 # fresh / degraded print a warm one-liner, healthy one log line, and main() runs
 # the normal flow to set up (fresh) or reconcile (degraded, healthy).
 assess_existing_install() {
-  # --force / --reinstall (or the env override): skip the gate entirely.
+  # --force / --reinstall (or the env override): skip the gate, but for a release of
+  # another stage than this run's, which no force repairs.
   if [[ "${force_reinstall:-0}" == 1 ]]; then
     log "assess: --force/--reinstall set — bypassing the stop-and-check gate."
+    _assess_forced_stage_check
     return 0
   fi
 
@@ -499,11 +618,14 @@ assess_existing_install() {
     return 0
   fi
   if [[ "${OS:-$(uname -s 2>/dev/null)}" != "Linux" ]]; then
-    log "assess: native k3s on ${OS:-$(uname -s 2>/dev/null)} runs in Apple's VM, which the stop-and-check assessment does not read; continuing to the install."
+    log "assess: native k3s on ${OS:-$(uname -s 2>/dev/null)} runs in Apple's VM, whose state the stop-and-check assessment does not read; reading only the stage of its release."
+    _assess_forced_stage_check
+    log "assess: continuing to the install."
     return 0
   fi
   _assess_classify_k3s
   log "assess: INSTALL_STATE=${INSTALL_STATE} reason=${INSTALL_STATE_REASON:-}"
+  [[ "$INSTALL_STATE" != refused ]] || _assess_refuse_stage_mismatch
 
   # An explicit `tracebloc upgrade` on a box that is healthy on
   # every axis EXCEPT that its CLI is behind latest. Do NOT run the degraded

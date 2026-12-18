@@ -326,6 +326,58 @@ export TRACEBLOC_LAUNCH_PATH="${TRACEBLOC_LAUNCH_PATH:-${PATH:-}}"
 # is missed and forces a needless full re-download.
 export PATH="${HOME:+${HOME}/.local/bin:}${PATH}"
 
+# The bailout answers only a client of THIS run's stage: a healthy
+# prod machine asked for a staging install (or the reverse) is install-k8s.sh's to refuse,
+# by name, so the early exit is skipped, with no _tb_force, for a stage that differs or
+# cannot be read, or when more than one client release is listed (detect_installed_client's
+# one-client guard, not this early exit, judges those).
+_tb_stage_matches() {
+  local timeout="${TRACEBLOC_DOCTOR_TIMEOUT:-20}" maxticks tick=0 out pid want have
+  command -v helm >/dev/null 2>&1 || return 1
+  out="$(mktemp "${TMPDIR:-/tmp}/tracebloc-stage-XXXXXX" 2>/dev/null)" || return 1
+  maxticks=$(( timeout * 5 ))
+  # The release's own stored stage, read as assess.sh's _assess_release_client_env reads
+  # it (TRACEBLOC_ENV, else CLIENT_ENV, else prod), on the k3s context the installer merges.
+  # The values hold secrets: only the stage is ever written out.
+  (
+    # pipefail: awk's END always prints `stage=`, so a `helm get values` that fails would
+    # otherwise read as an empty stage, which the case below maps to prod.
+    set -o pipefail
+    # The cluster's name: this run's, else the install record's (assess.sh's _assess_k3s_pinned reads it the same way),
+    # else the default; the context is k3s-<name>.
+    name="${TRACEBLOC_CLUSTER_NAME:-}"
+    if [ -z "$name" ]; then
+      name="$(sed -n 's/^  "cluster_name": "\([^"]*\)",\{0,1\}$/\1/p' "${TRACEBLOC_RECORD_HOME:-${HOME:-}}/.tracebloc/install-record.json" 2>/dev/null </dev/null | sed -n 1p)" || name=""
+    fi
+    ctx="k3s-${name:-tracebloc}"
+    rel_ns="$(helm --kube-context "$ctx" list -A --deployed --failed --pending --uninstalling 2>/dev/null </dev/null | awk '/[[:space:]]client-[0-9]/ { n++; if (n == 1) first = $1 " " $2 } END { if (n == 1) print first }')" || exit 1
+    [ -n "$rel_ns" ] || exit 1
+    set -- $rel_ns
+    helm --kube-context "$ctx" get values "$1" -n "$2" 2>/dev/null </dev/null | awk '
+      /^[^[:space:]#]/ { in_env = ($0 ~ /^env:/); next }
+      in_env && /^[[:space:]]+(TRACEBLOC_ENV|CLIENT_ENV):/ {
+        k=$1; sub(/:$/, "", k); v=$0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/["\047[:space:]]/, "", v)
+        if (v != "") val[k] = v
+      }
+      END { print "stage=" (val["TRACEBLOC_ENV"] != "" ? val["TRACEBLOC_ENV"] : val["CLIENT_ENV"]) }'
+  ) >"$out" 2>/dev/null </dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ "$tick" -ge "$maxticks" ]]; then
+      kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+      rm -f "$out"; return 1
+    fi
+    sleep 0.2; tick=$(( tick + 1 ))
+  done
+  wait "$pid" || { rm -f "$out"; return 1; }
+  have="$(sed -n 's/^stage=//p' "$out" 2>/dev/null)"; rm -f "$out"; have="${have%%$'\n'*}"
+  want="${TRACEBLOC_ENV:-}"
+  case "$have" in staging) have=stg ;; production) have=prod ;; '') have=prod ;; esac
+  case "$want" in staging) want=stg ;; production) want=prod ;; '') want=prod ;; esac
+  [[ "$have" == "$want" ]]
+}
+[[ "$_tb_bail_ok" == "1" ]] && command -v tracebloc >/dev/null 2>&1 && ! _tb_stage_matches && _tb_bail_ok=0
+
 if [[ "$_tb_bail_ok" == "1" ]] && command -v tracebloc >/dev/null 2>&1; then
   printf '\n'
   if _tb_check_healthy; then

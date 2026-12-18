@@ -963,9 +963,11 @@ print_summary() {
     mode="AMD GPU"
   elif [[ "${TRACEBLOC_MAC_GPU_RUNNER_READY:-}" == 1 ]]; then
     # The runner's login item is loaded over the job-data folder (mac-container.sh
-    # _mac_ct_runner_gpu_ready); a job trains on the GPU only once its check passes.
+    # _mac_ct_runner_gpu_ready); a job trains on the GPU only once its check passes. The
+    # row says what step e said: the GPU only while its node has a slot, else CPU and why.
     mode="Apple GPU once it passes tracebloc's GPU check, CPU until then (tracebloc resources shows which)"
     training="Apple GPU"
+    [[ -z "${TRACEBLOC_MAC_GPU_CPU_WHY:-}" ]] || training="CPU · ${TRACEBLOC_MAC_GPU_CPU_WHY}"
   elif [[ "${TRACEBLOC_MAC_GPU_TRAINING_OFF:-}" == 1 ]]; then
     # The runner is ready, but the chart sends it no GPU training (mac-container.sh
     # _mac_ct_runner_gpu_ready, _mac_ct_runner_bundle_rendered): every training runs on the CPU.

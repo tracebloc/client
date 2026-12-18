@@ -282,6 +282,10 @@ TRACEBLOC_MAC_GPU_RUNNER_READY=""
 # training (_mac_ct_runner_bundle_rendered); the summary's Training row reads it. Cleared
 # the same way.
 TRACEBLOC_MAC_GPU_TRAINING_OFF=""
+# Why training runs on this Mac's CPU, in plain words, once the runner is ready
+# (_mac_ct_runner_gpu_why); empty while its node advertises a GPU slot. Step e's line and
+# the summary's Training row both read it, so they say one thing. Cleared the same way.
+TRACEBLOC_MAC_GPU_CPU_WHY=""
 # This run's answer to "does the CLI carry the runner?", asked once (_mac_ct_runner_on).
 # Cleared where the lib is sourced, so a value in the environment decides nothing.
 TRACEBLOC_MAC_CT_RUNNER_ON=""
@@ -465,13 +469,51 @@ _mac_ct_runner_bundle_rendered() {
   printf unknown
 }
 
+# _mac_ct_runner_gpu_why -- why training runs on this Mac's CPU, in plain words, from the node the
+# tracebloc runner publishes (Ready, its GPU slots, its gpu-unavailable code); nothing on a slot.
+# A node absent, not Ready, without a slot or a reason, or unreadable has not decided yet.
+_mac_ct_runner_gpu_why() {
+  local out rc=0 ready slots code msg ver wait="the GPU takes over once it passes tracebloc's check"
+  out="$(_bounded 30 kubectl --kubeconfig "$(_native_k3s_kubeconfig_target)" --context "$(_native_k3s_context)" \
+    get nodes -l tracebloc.io/runner=apple-gpu --request-timeout=20s -o 'jsonpath={range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"|"}{.status.allocatable.tracebloc\.io/apple-gpu}{"|"}{.metadata.annotations.tracebloc\.io/gpu-unavailable}{"|"}{.metadata.annotations.tracebloc\.io/gpu-unavailable-message}{"\n"}{end}' \
+    </dev/null 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    log "The tracebloc runner: its node cannot be read (kubectl exit ${rc}): ${out%%$'\n'*}"
+    printf '%s' "$wait"; return 0
+  fi
+  # The message is last: read gives it the rest of the line, a | in it included.
+  IFS='|' read -r ready slots code msg <<<"${out%%$'\n'*}"
+  log "The tracebloc runner: its node says Ready ${ready:-none}, GPU slots ${slots:-none}, reason ${code:-none}${msg:+ (${msg})}."
+  [[ "$ready" == True ]] || { printf '%s' "$wait"; return 0; }
+  case "$code" in
+    "") [[ "$slots" =~ ^[0-9]+$ ]] && (( 10#$slots > 0 )) || printf '%s' "$wait" ;;
+    no-bundle) printf '%s' "the GPU's training engine isn't ready on this Mac yet" ;;
+    macos-update-pending)
+      # "macos-update-pending: 26.5.2 < 26.7.3, posted 2026-11-09": the version to install.
+      ver="${msg#*< }"; ver="${ver%%,*}"
+      if [[ "$msg" == *"< "* && "$ver" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+        printf 'the GPU needs macOS %s or later. Get it in System Settings.' "$ver"
+      else
+        printf 'the GPU needs the latest macOS. Get it in System Settings.'
+      fi ;;
+    macos-currency-unknown) printf '%s' "tracebloc can't check yet whether this Mac's macOS is current" ;;
+    gpu-off) printf '%s' "the GPU is turned off; turn it on with tracebloc resources" ;;
+    gpu-test-failed) printf '%s' "the GPU didn't pass tracebloc's check" ;;
+    gpu-unhealthy) printf '%s' "a training on the GPU hasn't ended yet" ;;
+    storage) printf '%s' "install tracebloc again to train on this Mac's GPU" ;;
+    memory) printf '%s' "this Mac's memory leaves too little for a training on the GPU" ;;
+    *) printf '%s' "the GPU isn't available right now" ;;
+  esac
+}
+
 # _mac_ct_runner_gpu_ready -- sets TRACEBLOC_MAC_GPU_RUNNER_READY=1 when this run keeps a
 # job-data folder on this Mac and it is there (the runner refuses the GPU without it), and
-# the release sends GPU trainings to the runner (_mac_ct_runner_bundle_rendered). Where it
-# sends none (GPU training off in the chart, or no pinned macOS engine bundle, as on a dev
-# or stg install) it sets TRACEBLOC_MAC_GPU_TRAINING_OFF=1 instead: every training on this
-# Mac runs on the CPU. Either way it says what training runs on, claiming no GPU before
-# the GPU passes its check. An answer it cannot read sets neither and says nothing.
+# the release sends GPU trainings to the runner (_mac_ct_runner_bundle_rendered), with
+# TRACEBLOC_MAC_GPU_CPU_WHY from the runner's node. Where it sends none (GPU training off
+# in the chart, or no pinned macOS engine bundle, as on a dev or stg install) it sets
+# TRACEBLOC_MAC_GPU_TRAINING_OFF=1 instead: every training on this Mac runs on the CPU.
+# Either way it says what training runs on, naming the GPU only once its node has a slot.
+# An answer it cannot read sets neither and says nothing.
 _mac_ct_runner_gpu_ready() {
   local jd
   jd="$(_mac_ct_job_data_dir)"
@@ -479,7 +521,12 @@ _mac_ct_runner_gpu_ready() {
   case "$(_mac_ct_runner_bundle_rendered "${namespace:-}")" in
     yes)
       TRACEBLOC_MAC_GPU_RUNNER_READY=1
-      success "Training uses this Mac's CPU until its GPU passes tracebloc's check" ;;
+      TRACEBLOC_MAC_GPU_CPU_WHY="$(_mac_ct_runner_gpu_why)"
+      if [[ -n "$TRACEBLOC_MAC_GPU_CPU_WHY" ]]; then
+        success "Training uses this Mac's CPU: ${TRACEBLOC_MAC_GPU_CPU_WHY}"
+      else
+        success "Training uses this Mac's Apple GPU"
+      fi ;;
     no)
       TRACEBLOC_MAC_GPU_TRAINING_OFF=1
       success "Training uses this Mac's CPU"
@@ -500,6 +547,7 @@ _mac_ct_ensure_runner() {
   local ns="${namespace:-}" bin="${TRACEBLOC_CLI_BIN:-}" home dir plist runner_log kcfg want have="" loaded=0 why
   local bundles listed=0 bad
   local cpu="GPU training falls back to the CPU. It's safe to re-run this installer."
+  TRACEBLOC_MAC_GPU_CPU_WHY=""
   TRACEBLOC_MAC_GPU_RUNNER_READY=""; TRACEBLOC_MAC_GPU_TRAINING_OFF=""
   if ! _mac_ct_runner_on; then
     [[ "${OS:-}" != "Darwin" ]] || log "The tracebloc runner: $(_mac_ct_runner_off_why), so no runner login item."
@@ -612,17 +660,17 @@ _mac_ct_after_install_call() {
 }
 
 # _mac_ct_runner_after_install_wait BIN KCFG NS [OUT] -- the restart call, its output to
-# OUT, under a live line that names the wait and its time: the downloads while the node
-# answers, then the restart. Returns the call's exit code. Both phases are quiet lines, so
-# the final screen is the same as before the live line. The call runs in a background
-# subshell, which ignores SIGINT with job control off: an INT trap stops its process tree and
-# notes the interrupt; once the call is gone the wait restores the caller's trap and passes the
-# interrupt on, so Ctrl-C never leaves a CLI that can still restart the node. The interrupt is
-# re-raised from the function's own body, never from inside the trap: bash 3.2 does not run a
-# trap again for the signal it is already handling, so a re-raise there never reaches the
-# caller's trap (the nightly's macOS shard failed on exactly this).
+# OUT, under a live line that names the wait and its time: the downloads, with the images
+# present, while the node answers, then the restart. Returns the call's exit code. Both
+# phases are quiet lines, so the final screen is the same as before the live line. The call
+# runs in a background subshell, which ignores SIGINT with job control off: an INT trap stops
+# its process tree and notes the interrupt; once the call is gone the wait restores the
+# caller's trap and passes the interrupt on, so Ctrl-C never leaves a CLI that can still
+# restart the node. The interrupt is re-raised from the function's own body, never from inside
+# the trap: bash 3.2 does not run a trap again for the signal it is already handling, so a
+# re-raise there never reaches the caller's trap (the nightly's macOS shard failed on exactly this).
 _mac_ct_runner_after_install_wait() {
-  local pid rc=0 n=0 phase=downloads probe old_int
+  local pid rc=0 n=0 phase=downloads probe old_int count
   _mac_ct_int_hit=""
   ( trap - ERR; set +e; _mac_ct_after_install_call "$1" "$2" "$3" </dev/null >"${4:-/dev/null}" 2>&1 ) &
   pid=$!
@@ -636,7 +684,13 @@ _mac_ct_runner_after_install_wait() {
       probe=0; _mac_ct_node_answers "$2" || probe=$?
       # Only a node that is down starts the restart phase; a probe that could not tell (a
       # timeout, a denied request, no kubectl) leaves the downloads line as it is.
-      if [[ "$probe" -eq 1 ]]; then phase=restart; tb_live_quiet "Restarting your secure environment..."; fi
+      if [[ "$probe" -eq 1 ]]; then phase=restart; tb_live_quiet "Restarting your secure environment..."
+      else
+        # A read that fails, or a probe that cannot tell, clears the count: it is no longer refreshed.
+        count=""
+        if [[ "$probe" -eq 0 && -z "$_mac_ct_int_hit" ]]; then count="$(_mac_ct_images_present "$2" "$3")" || count=""; fi
+        tb_live_detail "$count"
+      fi
     fi
     n=$(( n + 1 )); sleep 1
   done
@@ -669,6 +723,22 @@ _mac_ct_node_answers() {
   return 2
 }
 
+# _mac_ct_images_present KCFG NS -- "K of N images": of the images NS's pods declare, those
+# the node holds (a container of that image has an imageID); one image counts once. The API
+# gives no byte counts for a pull. Fails when the pods cannot be read or declare no image.
+_mac_ct_images_present() {
+  local rows
+  rows="$(_bounded 10 kubectl --kubeconfig "$1" -n "$2" get pods --request-timeout=5s \
+    -o 'jsonpath={range .items[*]}{"POD\n"}{range .spec.containers[*]}{"S\t"}{.name}{"\t"}{.image}{"\n"}{end}{range .status.containerStatuses[*]}{"P\t"}{.name}{"\t"}{.imageID}{"\n"}{end}{end}' \
+    </dev/null 2>/dev/null)" || return 1
+  printf '%s\n' "$rows" | awk -F '\t' '
+    $1 == "POD" { p++; next }
+    $1 == "S" { img[p SUBSEP $2] = $3; want[$3] = 1; next }
+    $1 == "P" && $3 != "" && ((p SUBSEP $2) in img) { have[img[p SUBSEP $2]] = 1 }
+    END { for (i in want) n++; for (i in have) k++; if (n < 1) exit 1
+          printf "%d of %d image%s", k, n, (n == 1 ? "" : "s") }'
+}
+
 # _mac_ct_runner_after_install -- step f's restart, on the macOS node with the runner on and
 # its kubeconfig written. Returns 0 always: a CLI that does not list the flag is a skip (an
 # unknown flag from one that did is the backstop), any other failure is one warning, and a
@@ -682,7 +752,7 @@ _mac_ct_runner_after_install() {
   kcfg="${dir}/kubeconfig"
   [[ -f "$kcfg" ]] || { log "${why}: skipped, the runner has no kubeconfig at ${kcfg}."; return 0; }
   if ! _mac_ct_runner_after_install_known "$bin"; then log "${why}: skipped, this tracebloc CLI does not list --after-install."; return 0; fi
-  info "Restarting your secure environment once; this can take as long as $(( TRACEBLOC_MAC_CT_AFTER_INSTALL_WAIT_S / 60 )) minutes."
+  info "One more step: restarting your secure environment once to finish setup; this can take as long as $(( TRACEBLOC_MAC_CT_AFTER_INSTALL_WAIT_S / 60 )) minutes."
   if tb_scratch_dir tmp tracebloc-restart; then
     _mac_ct_runner_after_install_wait "$bin" "$kcfg" "$ns" "${tmp}/out" || rc=$?
     out="$(cat "${tmp}/out" 2>/dev/null)" || out="(its output could not be kept)"

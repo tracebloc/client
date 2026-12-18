@@ -23,6 +23,12 @@
   init container covers that node (tracebloc.telemetryAnswerEpoch), and the
   purge leaves alone a directory stamped by any epoch but the last yes's.
 
+  The purge never deletes what was written after its own sweep began (a marker
+  touched in a private emptyDir at the top of each pass, `find ! -newer`): a "yes"
+  starts the Collector while a pass may still be running, and that pass must not
+  erase the offsets or queue the new Collector has just written.
+  Nothing waits on the purge pod, so the Collector needs no pod-read permission.
+
   The same hostPath the Collector mounts, by the same expression
   (telemetry-collector-daemonset.yaml); scripts/tests/collector-offsets-persisted.sh
   holds the pair. busybox, which the chart already pulls; the root filesystem is
@@ -87,9 +93,18 @@ spec:
             - |
               trap 'exit 0' TERM
               while :; do
+                # The sweep's own start, taken BEFORE the epoch is read, and set one
+                # second EARLIER than the clock: `find ! -newer` also matches an
+                # equal mtime, and the filesystem clock is one second wide, so a
+                # Collector started by a later yes that writes in this second
+                # (its `.answer-epoch` stamp included) must stay newer than the
+                # marker, not equal to it. State from the second before is
+                # cleared now; this second's, on the next pass.
+                now=$(date +%s)
+                TZ=UTC touch -t "$(date -u -d "@$((now - 1))" +%Y%m%d%H%M.%S)" /sweep/start
                 s=$(cat /queue/.answer-epoch 2>/dev/null)
                 if [ -z "$s" ] || [ "$s" = "$TRACEBLOC_STALE_EPOCH" ]; then
-                  find /queue -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+                  find /queue -mindepth 1 -maxdepth 1 ! -newer /sweep/start -exec rm -rf {} +
                 fi
                 sleep 10 &
                 wait $!
@@ -107,6 +122,8 @@ spec:
           volumeMounts:
             - name: queue
               mountPath: /queue
+            - name: sweep
+              mountPath: /sweep
           resources:
             requests:
               cpu: "10m"
@@ -119,6 +136,9 @@ spec:
           hostPath:
             path: /var/lib/tracebloc/{{ .Release.Name }}/telemetry
             type: DirectoryOrCreate
+        - name: sweep
+          emptyDir:
+            sizeLimit: 1Mi
       terminationGracePeriodSeconds: 5
       {{- if include "tracebloc.useImagePullSecrets" . }}
       imagePullSecrets:

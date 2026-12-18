@@ -415,13 +415,13 @@ _main_begin() {
   print_banner
 
   # ── Stop-and-check gate ──────────────────────────────────────────────────
-  # assess_existing_install inspects the machine READ-ONLY and always returns 0: a
-  # fresh or degraded box gets one line, a healthy native k3s one log line, and
-  # every one goes on to the normal flow below (step c moves a healthy node
-  # forward). Guarded so a stale bootstrap that didn't fetch
-  # assess.sh — or --force/--reinstall — simply runs the full flow.
-  if [[ "${force_reinstall:-0}" != 1 ]] \
-     && declare -F assess_existing_install >/dev/null 2>&1; then
+  # assess_existing_install inspects the machine READ-ONLY: a fresh or degraded box
+  # gets one line, a healthy native k3s one log line, and every one goes on to the
+  # normal flow below (step c moves a healthy node forward). It ends the run on a
+  # client of another stage than this run's, --force/--reinstall included, and
+  # skips the rest of its reads for them. Guarded so a stale bootstrap that didn't
+  # fetch assess.sh simply runs the full flow.
+  if declare -F assess_existing_install >/dev/null 2>&1; then
     assess_existing_install
   fi
 
@@ -481,6 +481,12 @@ _main_steps_a_to_c() {
   # ── c) Create your secure environment ────────────────────────────────────
   step_header c "Creating your secure environment"
   create_cluster
+  # The cluster runs now (step c started a stopped one): the stage of a release the gate could
+  # not read is read here, before the WSL cluster run hands over and before anything is
+  # registered or upgraded. Guarded like the gate.
+  if declare -F assess_stage_recheck >/dev/null 2>&1; then
+    assess_stage_recheck
+  fi
   # The Windows installer's cluster run ends here: the cluster is up and its
   # kubeconfig merged on the host, which now signs in and creates the client with
   # its own CLI, then runs this core again for the client run.
