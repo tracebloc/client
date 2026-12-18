@@ -316,7 +316,8 @@ _collector_set_args() {
 }
 
 # _edge_identity_set_args NS [CLIENT_ID] -- telemetryCollector.identity.edgeId and
-# .accountId (the account's key), each one --set-string pair, into _TB_IDENTITY_ARGS (an array, bash-3.2 safe): the numeric row id
+# .accountId (the account's key), and telemetryCollector.usageReporting.answer,
+# each one --set-string pair, into _TB_IDENTITY_ARGS (an array, bash-3.2 safe): the numeric row id
 # of THIS edge in `tracebloc client list --plain`, its first field, on the line that names
 # the edge by `namespace=NS` or by a last field `username=CLIENT_ID`. Never the clientId
 # (that is the edge's username, not its edge id), never a guess: a list that cannot be
@@ -358,7 +359,21 @@ _edge_identity_set_args() {
     _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.identity.accountId=$(_helm_set_string_escape "$acct")")
     log "The collector's account ${what}: ${acct}, from tracebloc auth status."
   fi
+  _usage_reporting_set_args "$out"
   return 0
+}
+
+# _usage_reporting_set_args TEXT -- the account's answer to usage reporting from the
+# `usage_reporting=` line of `tracebloc auth status --plain`, appended to
+# _TB_IDENTITY_ARGS: one line reading yes passes yes, any other line passes no, and no line
+# (an older CLI, or no status) passes nothing, so a reconcile keeps the stored answer.
+_usage_reporting_set_args() {
+  local kv ans=no
+  kv="$(_auth_status_value usage_reporting "$1")"
+  [[ "${kv%% *}" != 0 ]] || return 0
+  [[ "$kv" != "1 yes" ]] || ans=yes
+  _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.usageReporting.answer=$ans")
+  log "The account's answer to usage reporting: ${ans}, from tracebloc auth status."
 }
 
 # _auth_status_value NAME TEXT -- "<count> <value>": how many lines of TEXT start `NAME=`,

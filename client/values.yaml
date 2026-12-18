@@ -1175,6 +1175,19 @@ telemetryCollector:
     edgeId: ""
     accountId: ""
 
+  # The account's answer to usage reporting. No usage event the Collector sends is
+  # metering: metering (usage records, compute records, model downloads) has its
+  # own routes and never goes through the Collector. With `followAnswer` on, the
+  # Collector runs only when `answer` is "yes"; otherwise nothing is collected and
+  # the services are told to emit no usage events.
+  usageReporting:
+    # Off until tracebloc enforces the answer for every secure environment at
+    # once. Off, `answer` changes nothing.
+    followAnswer: false
+    # Set by the installer from `tracebloc auth status --plain` after login:
+    # "yes", "no", or "" when it could not read one. Only "yes" lets events leave.
+    answer: ""
+
   # Where the kubelet writes container stdout. Overridable because it is not
   # universal — k3s and some distributions differ — and a wrong path yields a
   # Collector that runs, reports healthy, and collects nothing.

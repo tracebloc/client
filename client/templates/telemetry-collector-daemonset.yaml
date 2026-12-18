@@ -115,6 +115,46 @@ spec:
       {{- end }}
       tolerations:
         - operator: "Exists"
+      {{- with include "tracebloc.telemetryAnswerEpoch" . }}
+      # Clears offsets and queue stamped with another answer epoch before the
+      # Collector reads them, so a node the purge never reached starts empty after
+      # a later yes (tracebloc.telemetryAnswerEpoch). The epoch in the env rolls the pods.
+      initContainers:
+        - name: answer-epoch
+          image: {{ include "tracebloc.thirdPartyImage" (dict "site" "images.busybox" "root" $) | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              stamp=/queue/.answer-epoch
+              [ "$(cat "$stamp" 2>/dev/null)" = "$TRACEBLOC_ANSWER_EPOCH" ] && exit 0
+              # An earlier epoch's Collector may still flush in its 30 s grace period:
+              # clear, outwait it, clear again.
+              find /queue -mindepth 1 -maxdepth 1 -exec rm -rf {} + || exit 1
+              sleep 35
+              find /queue -mindepth 1 -maxdepth 1 -exec rm -rf {} + || exit 1
+              [ -z "$(ls -A /queue)" ] || exit 1
+              printf '%s\n' "$TRACEBLOC_ANSWER_EPOCH" > "$stamp.tmp" && mv "$stamp.tmp" "$stamp"
+          env:
+            - name: TRACEBLOC_ANSWER_EPOCH
+              value: {{ . | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: queue
+              mountPath: /queue
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "10m"
+              memory: "16Mi"
+      {{- end }}
       containers:
         - name: otel-collector
           {{- $tcImage := default (dict) $tc.image }}

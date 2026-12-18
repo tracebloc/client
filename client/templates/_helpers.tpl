@@ -3129,6 +3129,17 @@ can be kept above 2 x the configured helm timeout (an --atomic upgrade plus its 
 {{- end -}}
 
 {{/*
+  tracebloc.telemetryPurgeName — the per-node job that clears the Collector's
+  persisted offsets while the account's answer to usage reporting is not yes
+  (templates/telemetry-offsets-purge.yaml). NOT under the `telemetry-collector`
+  prefix, for the reason tracebloc.telemetryStatusName gives: five shell gates
+  find the Collector's workload by that substring and assert exactly one.
+*/}}
+{{- define "tracebloc.telemetryPurgeName" -}}
+{{- printf "%s-telemetry-purge" (include "tracebloc.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/*
   tracebloc.telemetryStatusName — the ConfigMap that records what the Collector
   decided, and why (templates/telemetry-collector-status.yaml). Deliberately NOT
   under the `telemetry-collector` prefix — see the status template for why five
@@ -3194,10 +3205,13 @@ tracebloc-telemetry-token
   tracebloc.telemetryCollectorState — the ONE decider for whether the Collector
   renders, and why. Returns exactly one of:
 
-    enabled                    render it
-    disabled-by-operator       the operator said no
-    skipped-incomplete-values  nobody chose; the Class A lists are missing, so
-                               there is nothing coherent to collect
+    enabled                      render it
+    disabled-by-operator         the operator said no
+    off-usage-reporting-not-yes  `usageReporting.followAnswer` is on and the
+                                 account's answer is not yes; no usage event is
+                                 metering, so none may leave
+    skipped-incomplete-values    nobody chose; the Class A lists are missing, so
+                                 there is nothing coherent to collect
 
   NO SECRET IS LOOKED UP. The Collector used to wait for jobs-manager's
   telemetry-token Secret; it now sends through the
@@ -3229,16 +3243,22 @@ tracebloc-telemetry-token
   So `kindIs "bool"` is exactly "an operator chose this", and the absent case is
   the fleet default the chart itself gets to decide.
 
+  THE ANSWER COMES AFTER THE OPERATOR'S NO and before everything else: an opt-out
+  stays the operator's, and with the answer followed even `enabled: true` sends
+  nothing without a yes. Metering never rides the Collector (usage records,
+  compute records and model downloads are their own routes), so off loses none.
+
   THE SKIP IS RECORDED, never silent — see templates/telemetry-collector-status.yaml.
 */}}
 {{- define "tracebloc.telemetryCollectorState" -}}
 {{- $tc := default (dict) .Values.telemetryCollector -}}
-{{- if kindIs "bool" $tc.enabled -}}
-{{- if $tc.enabled -}}
-enabled
-{{- else -}}
+{{- $ur := default (dict) $tc.usageReporting -}}
+{{- if and (kindIs "bool" $tc.enabled) (not $tc.enabled) -}}
 disabled-by-operator
-{{- end -}}
+{{- else if and (eq (toString $ur.followAnswer) "true") (ne (toString $ur.answer) "yes") -}}
+off-usage-reporting-not-yes
+{{- else if kindIs "bool" $tc.enabled -}}
+enabled
 {{- else if or (not $tc.classAContainers) (not $tc.classANodeAgentContainers) -}}
 skipped-incomplete-values
 {{- else -}}
@@ -3247,15 +3267,64 @@ enabled
 {{- end -}}
 
 {{/*
+  tracebloc.telemetryPurgeNeeded — "true" while the offsets purge must run:
+  `usageReporting.followAnswer` is on and the account's answer is not yes.
+  It reads the answer, NOT `tracebloc.telemetryCollectorState`: that decider
+  answers `disabled-by-operator` before it reads the answer, so an operator's
+  `enabled: false` hid a not-yes interval from the purge, and offsets left by an
+  earlier yes were replayed when the operator re-enabled under a later yes.
+*/}}
+{{- define "tracebloc.telemetryPurgeNeeded" -}}
+{{- $tc := default (dict) .Values.telemetryCollector -}}
+{{- $ur := default (dict) $tc.usageReporting -}}
+{{- if and (eq (toString $ur.followAnswer) "true") (ne (toString $ur.answer) "yes") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+  tracebloc.telemetryRecordedEpoch — the answer epoch the live status ConfigMap records,
+  if it is a well-formed token; empty otherwise, and always under `helm template`.
+*/}}
+{{- define "tracebloc.telemetryRecordedEpoch" -}}
+{{- $prev := default (dict) (lookup "v1" "ConfigMap" .Values.nodeAgents.namespace.name (include "tracebloc.telemetryStatusName" .)) -}}
+{{- $kept := toString (default "" (get (default (dict) (get $prev "data")) "answerEpoch")) -}}
+{{- if regexMatch "^[a-z0-9]{16}$" $kept -}}{{- $kept -}}{{- end -}}
+{{- end -}}
+
+{{/*
+  tracebloc.telemetryAnswerEpoch — a random token per unbroken yes: the recorded one while
+  the live status says `enabled`, else a new one, minted once per render. Empty unless the
+  answer is followed and the Collector runs; its init container clears other epochs' state.
+*/}}
+{{- define "tracebloc.telemetryAnswerEpoch" -}}
+{{- $tc := default (dict) .Values.telemetryCollector -}}
+{{- $ur := default (dict) $tc.usageReporting -}}
+{{- if and (eq (toString $ur.followAnswer) "true") (eq (include "tracebloc.telemetryCollectorState" .) "enabled") -}}
+{{- $prev := default (dict) (lookup "v1" "ConfigMap" .Values.nodeAgents.namespace.name (include "tracebloc.telemetryStatusName" .)) -}}
+{{- $kept := include "tracebloc.telemetryRecordedEpoch" . -}}
+{{- if and $kept (eq (toString (get (default (dict) (get $prev "data")) "state")) "enabled") -}}
+{{- $kept -}}
+{{- else -}}
+{{- if not (hasKey .Values "__telemetryAnswerEpoch") -}}
+{{- $_ := set .Values "__telemetryAnswerEpoch" (randAlphaNum 16 | lower) -}}
+{{- end -}}
+{{- get .Values "__telemetryAnswerEpoch" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
   tracebloc.telemetryOptOutEnv — the opt-out env entry for a control-plane
   container whose image reads TRACEBLOC_SKIP_TELEMETRY. Renders nothing unless
-  `tracebloc.telemetryCollectorState` is disabled-by-operator. Include it in
+  `tracebloc.telemetryCollectorState` is disabled-by-operator or
+  off-usage-reporting-not-yes. Include it in
   every container of `tracebloc.controlPlaneImages` (not wait-for-mysql, which
   sends no telemetry). A container that also renders the `.Values.env`
   passthrough includes `tracebloc.telemetryOptOutEnvUnlessPassthrough` instead.
 */}}
 {{- define "tracebloc.telemetryOptOutEnv" -}}
-{{- if eq (include "tracebloc.telemetryCollectorState" .) "disabled-by-operator" -}}
+{{- if has (include "tracebloc.telemetryCollectorState" .) (list "disabled-by-operator" "off-usage-reporting-not-yes") -}}
 - name: TRACEBLOC_SKIP_TELEMETRY
   value: "1"
 {{- end -}}
@@ -3265,10 +3334,14 @@ enabled
   tracebloc.telemetryOptOutEnvUnlessPassthrough — as `tracebloc.telemetryOptOutEnv`,
   for a container that renders the `.Values.env` passthrough: when the operator's
   own `env.TRACEBLOC_SKIP_TELEMETRY` sets it, the entry is skipped (a duplicate
-  env name is ambiguous to apply tooling).
+  env name is ambiguous to apply tooling) -- EXCEPT under
+  off-usage-reporting-not-yes, where the stop wins: the passthrough drops the
+  operator's key (jobs-manager-deployment.yaml, `$consentStopKeys`) and this
+  renders the stop, because the operator's value may be one that leaves
+  telemetry on.
 */}}
 {{- define "tracebloc.telemetryOptOutEnvUnlessPassthrough" -}}
-{{- if not (hasKey (default dict .Values.env) "TRACEBLOC_SKIP_TELEMETRY") -}}
+{{- if or (eq (include "tracebloc.telemetryCollectorState" .) "off-usage-reporting-not-yes") (not (hasKey (default dict .Values.env) "TRACEBLOC_SKIP_TELEMETRY")) -}}
 {{- include "tracebloc.telemetryOptOutEnv" . -}}
 {{- end -}}
 {{- end -}}
@@ -3351,7 +3424,7 @@ https://api.tracebloc.io/
   became a second tenant, two of them were widened and the rest were not." The
   tri-state made `enabled` a second copy of the answer for a third time.
 */ -}}
-{{- if or (include "tracebloc.resourceMonitorEnabled" .) (eq (include "tracebloc.telemetryCollectorState" .) "enabled") }}true{{ end -}}
+{{- if or (include "tracebloc.resourceMonitorEnabled" .) (eq (include "tracebloc.telemetryCollectorState" .) "enabled") (include "tracebloc.telemetryPurgeNeeded" .) }}true{{ end -}}
 {{- end -}}
 
 {{/*

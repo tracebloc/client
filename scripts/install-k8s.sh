@@ -523,7 +523,8 @@ _main_steps_d_to_f() {
 
   # ── e) Install tracebloc ─────────────────────────────────────────────────
   step_header e "Installing tracebloc"
-  echo -e "  Everything runs on this machine; your data never leaves it."
+  echo -e "  Everything runs on this machine. Raw records stay on your machine."
+  echo -e "  What else leaves, and why: https://docs.tracebloc.io/environment-setup/security"
   echo ""
   install_client_helm
   tb_record_write   # the namespace is decided now

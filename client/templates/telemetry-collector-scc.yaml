@@ -1,5 +1,7 @@
 {{- $tcScc := default (dict) .Values.telemetryCollector -}}
-{{- if and (eq (include "tracebloc.telemetryCollectorState" .) "enabled") .Values.openshift.scc.enabled }}
+{{- $tcState := include "tracebloc.telemetryCollectorState" . -}}
+{{- $purge := include "tracebloc.telemetryPurgeNeeded" . -}}
+{{- if and (or (has $tcState (list "enabled" "off-usage-reporting-not-yes")) $purge) .Values.openshift.scc.enabled }}
 {{- /*
   OpenShift SCC for the edge Collector.
 
@@ -75,6 +77,11 @@ seccompProfiles:
 readOnlyRootFilesystem: false
 users:
   - system:serviceaccount:{{ .Values.nodeAgents.namespace.name }}:{{ include "tracebloc.telemetryCollectorName" . }}
+  {{- if $purge }}
+  # The purge DaemonSet (telemetry-offsets-purge.yaml) mounts the same hostPath
+  # as root while the answer is not yes, so it needs the same admission.
+  - system:serviceaccount:{{ .Values.nodeAgents.namespace.name }}:{{ include "tracebloc.telemetryPurgeName" . }}
+  {{- end }}
 groups: []
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -111,4 +118,9 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "tracebloc.telemetryCollectorName" . }}
     namespace: {{ .Values.nodeAgents.namespace.name }}
+  {{- if $purge }}
+  - kind: ServiceAccount
+    name: {{ include "tracebloc.telemetryPurgeName" . }}
+    namespace: {{ .Values.nodeAgents.namespace.name }}
+  {{- end }}
 {{- end }}

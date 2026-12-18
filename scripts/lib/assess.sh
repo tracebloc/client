@@ -172,6 +172,52 @@ _assess_cli_behind_latest() {
   _version_lt "$ver" "$latest"
 }
 
+# _assess_up_to_date NS -- an explicit `tracebloc upgrade` on a healthy native k3s that
+# has nothing new to bring: the k3s binary is the pinned one, and the release's chart is
+# the newest the repository lists (the CLI already met latest, or the machine would be
+# cli-behind-latest). 0 only when every one of them is read and equal; anything it cannot
+# read (no network, a local or unchecked chart, a version that does not say) is 1, which
+# keeps today's full run.
+_assess_up_to_date() {
+  tb_upgrade_run || return 1
+  # The WSL cluster run ends at step c and writes the Windows installer's handover there: a stop here would exit 0 without it.
+  [[ -z "$(tb_wsl_phase 2>/dev/null)" ]] || return 1
+  [[ -z "${TRACEBLOC_CHART_PATH:-}" && "${TRACEBLOC_ALLOW_UNVERIFIED:-0}" != 1 ]] || return 1
+  declare -F _native_k3s_binary_due >/dev/null 2>&1 && declare -F _tb_chart_newest >/dev/null 2>&1 || return 1
+  # A K8S_VERSION other than the pin is refused later (_native_k3s_check_version), so the full run keeps that refusal.
+  [[ -z "${K8S_VERSION:-}" || "${K8S_VERSION}" == "${TB_K3S_PIN_K8S_VERSION:-}" ]] || return 1
+  ! _native_k3s_binary_due || return 1
+  # The release's chart is the one _assess_chart_have read while the classification was
+  # on the k3s context (ASSESS_CHART_HAVE): a read here would ask whichever cluster the
+  # user has current, and an unbounded one could hang the gate.
+  local have="${ASSESS_CHART_HAVE:-}" dir latest ca
+  [[ -n "$have" ]] || return 1
+  tb_scratch_dir dir tracebloc-uptodate || return 1
+  # wire_ca_trust runs after this gate, so the corporate CA is handed to this one fetch
+  # as it will be wired (SSL_CERT_FILE, Linux only), unless the user already set one.
+  ca=""; if declare -F _resolve_ca_bundle >/dev/null 2>&1; then ca="$(_resolve_ca_bundle 2>/dev/null)" || return 1; fi   # an unreadable bundle is wire_ca_trust's error to raise
+  [[ "${OS:-}" != Darwin ]] || ca=""
+  ( [[ -z "$ca" || -n "${SSL_CERT_FILE:-}" ]] || export SSL_CERT_FILE="$ca"
+    _tb_chart_get "${TRACEBLOC_HELM_REPO_URL%/}/index.yaml" "$dir/index.yaml" ) || return 1
+  latest="$(_tb_chart_newest "$dir/index.yaml" "$TRACEBLOC_CHART_NAME")"
+  latest="${latest%% *}"
+  [[ -n "$latest" && "${have%%+*}" == "${latest%%+*}" ]]
+}
+
+# _assess_chart_have NS [REL] -- the chart version of NS's client release (REL when named) ("1.18.0"), bounded
+# like every read here, empty when it cannot be read. Asked on whatever context the
+# caller is on: _assess_classify_release calls it while the k3s one is pinned. Only a
+# DEPLOYED release counts, named because Helm 3 lists deployed by default and Helm 4
+# lists every status: a failed release whose workloads are still Ready is not "up to date".
+_assess_chart_have() {
+  local out
+  out="$(_bounded 15 helm list -n "$1" --deployed 2>/dev/null)" || return 0
+  # REL ($2, when known) is the client release detect_installed_client found: another release in NS never stands in for it.
+  [[ -z "${2:-}" ]] || out="$(printf '%s\n' "$out" | awk -v r="$2" '$1 == r')"
+  # The chart column, never the release's name (the first column, which has no space before it).
+  printf '%s\n' "$out" | grep -oE '[[:space:]]client-[0-9][^[:space:]]*' | head -1 | sed 's/^[[:space:]]*client-//' || true
+}
+
 # _assess_release_pending NS — true when a release in NS is wedged (pending-* or
 # uninstalling: a killed helm op). Names both states so it doesn't depend on
 # the pinned helm's default listing. `helm list -q` is jq-free; bounded per the
@@ -354,6 +400,7 @@ _assess_classify_release() {
     return 0
   fi
 
+  ASSESS_CHART_HAVE="$(_assess_chart_have "$ns" "${INSTALLED_CLIENT_RELEASE:-}")"   # now, on the pinned context (_assess_up_to_date)
   INSTALL_STATE="healthy"; INSTALL_STATE_REASON="ns:${ns}"
   return 0
 }
@@ -389,7 +436,7 @@ _assess_classify_release() {
 # user's own. With KUBECONFIG unset, k3s's kubectl reads root's k3s.yaml, never the
 # user's kubeconfig, so the merge's target is named then (_native_k3s_kubeconfig_target).
 _assess_classify_k3s() {
-  INSTALL_STATE="fresh"; INSTALL_STATE_REASON="no-cluster"
+  INSTALL_STATE="fresh"; INSTALL_STATE_REASON="no-cluster"; ASSESS_CHART_HAVE=""
   _native_k3s_files_here || return 0
   local state rc=0 ctx pin
   state="$(_native_k3s_run_state)" || rc=$?
@@ -474,6 +521,15 @@ assess_existing_install() {
       # and k3s restarted when they changed), and that is step c's work. So a healthy
       # k3s goes on to the normal flow, as fresh/cluster-no-release does: no copy, one
       # log line.
+      if _assess_up_to_date "${INSTALLED_CLIENT_NS:-}"; then
+        log "assess: nothing new for a tracebloc upgrade (k3s and chart are current); stopping."
+        echo ""
+        success "tracebloc is already up to date"
+        hint "Something not working? Repair it: ${TB_INSTALL_CMD:-$_TB_RERUN_CMD} --force"
+        echo ""
+        _tb_done=1
+        exit 0
+      fi
       log "assess: native k3s is healthy; continuing, so step c moves the node forward."
       return 0
       ;;

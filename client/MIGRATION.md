@@ -2,6 +2,32 @@
 
 This guide explains how to migrate from the legacy per-platform charts (`aks/`, `bm/`, `eks/`, `oc/`) to the unified `client/` chart.
 
+## Usage events can follow your account's answer to usage reporting
+
+**What changed.** The installer now passes your account's answer to usage
+reporting to the chart as `telemetryCollector.usageReporting.answer` (`yes`,
+`no`, or empty when the CLI does not print one). The chart reads it only when
+`telemetryCollector.usageReporting.followAnswer` is `true`, which is `false` for
+now, so nothing changes yet. Once it is on:
+
+- The log Collector runs only when the answer is `yes`. With any other answer,
+  no usage event leaves your secure environment, even with
+  `telemetryCollector.enabled: true`, and the `<release>-telemetry-status`
+  ConfigMap records `off-usage-reporting-not-yes`.
+- `telemetryCollector.enabled: false` still turns usage events off, whatever
+  the answer.
+- Nothing recorded before your current yes leaves. While the answer is not
+  `yes`, a `<release>-telemetry-purge` DaemonSet empties the Collector's
+  stored read positions and queue on every node. When it is `yes` again, each
+  Collector pod first empties anything left from before, on a node that was
+  down the whole time too. The `<release>-telemetry-status` ConfigMap records
+  the current yes as `answerEpoch`, a random token each new yes replaces.
+- Metering is not a usage event and is unaffected: usage records, compute
+  records and model downloads travel on their own routes.
+
+**What you have to do: nothing.** To change your answer, change it in your
+account and run the installer again.
+
 ## A training starts only through the outbound gate
 
 **What changed.** jobs-manager now gets `TRACEBLOC_REQUIRE_REQUESTS_PROXY=true`.

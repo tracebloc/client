@@ -2544,6 +2544,29 @@
           },
           "additionalProperties": false
         },
+        "usageReporting": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The account's answer to usage reporting. With `followAnswer` true the Collector runs only when `answer` is \"yes\": metering never goes through the Collector.",
+          "properties": {
+            "followAnswer": {
+              "type": "boolean",
+              "description": "Whether the answer decides. False until tracebloc enforces the answer for every secure environment at once."
+            },
+            "answer": {
+              "type": "string",
+              "enum": [
+                "",
+                "yes",
+                "no"
+              ],
+              "description": "The answer the installer read after login: \"yes\", \"no\", or \"\" when it could not read one. Only \"yes\" lets usage events leave."
+            }
+          },
+          "additionalProperties": false
+        },
         "tokenSecret": {
           "type": "object",
           "properties": {

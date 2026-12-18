@@ -1,0 +1,127 @@
+{{- if include "tracebloc.telemetryPurgeNeeded" . }}
+{{- /*
+  CLEARS THE COLLECTOR'S PERSISTED OFFSETS (AND QUEUE) WHILE THE ANSWER IS NOT YES.
+
+  Removing the Collector stops it sending, but not its state: `file_storage` keeps
+  every receiver's read offset and the export queue on a node hostPath, and that
+  directory outlives the DaemonSet. A later yes starts a Collector that RESUMES
+  from those offsets, so a log the Collector had begun tailing yields everything
+  written while the answer was not yes. `start_at: end` cannot help: it applies
+  only to a file with no stored offset. The queue holds events batched before the
+  answer turned, which a later yes would otherwise send.
+
+  So while the answer is not yes this DaemonSet empties the directory on every
+  node (the DaemonSet is the only way to reach every node's hostPath; a Job runs
+  on one) and KEEPS emptying it every 10 s: the Collector it replaces has a 30 s
+  grace period and Helm does not wait for it, so a single clear could be undone
+  by the old pod flushing offsets and queue after it. The next yes removes this
+  DaemonSet and starts a Collector on an empty directory: no offset to resume, no
+  queued event. It renders on the ANSWER alone (tracebloc.telemetryPurgeNeeded),
+  so an operator's `telemetryCollector.enabled: false` does not hide the interval.
+
+  It cannot reach a node that is down for the whole interval: the Collector's
+  init container covers that node (tracebloc.telemetryAnswerEpoch), and the
+  purge leaves alone a directory stamped by any epoch but the last yes's.
+
+  The same hostPath the Collector mounts, by the same expression
+  (telemetry-collector-daemonset.yaml); scripts/tests/collector-offsets-persisted.sh
+  holds the pair. busybox, which the chart already pulls; the root filesystem is
+  read-only and every capability is dropped. Root is needed for the root-owned
+  directory the kubelet created for the Collector.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "tracebloc.telemetryPurgeName" . }}
+  namespace: {{ .Values.nodeAgents.namespace.name }}
+  labels:
+    {{- include "tracebloc.labels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "tracebloc.telemetryPurgeName" . }}
+  namespace: {{ .Values.nodeAgents.namespace.name }}
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "tracebloc.labels" . | nindent 4 }}
+    app: {{ include "tracebloc.telemetryPurgeName" . }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ include "tracebloc.telemetryPurgeName" . }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: "10%"
+  template:
+    metadata:
+      labels:
+        app: {{ include "tracebloc.telemetryPurgeName" . }}
+    spec:
+      serviceAccountName: {{ include "tracebloc.telemetryPurgeName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 0
+        runAsNonRoot: false
+        seccompProfile:
+          type: RuntimeDefault
+        {{- with include "tracebloc.seLinuxHostAgent" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- if include "tracebloc.appleGpuRunner" . }}
+      nodeSelector:
+        kubernetes.io/os: linux
+      {{- end }}
+      tolerations:
+        - operator: "Exists"
+      containers:
+        - name: purge
+          image: {{ include "tracebloc.thirdPartyImage" (dict "site" "images.busybox" "root" $) | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              trap 'exit 0' TERM
+              while :; do
+                s=$(cat /queue/.answer-epoch 2>/dev/null)
+                if [ -z "$s" ] || [ "$s" = "$TRACEBLOC_STALE_EPOCH" ]; then
+                  find /queue -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+                fi
+                sleep 10 &
+                wait $!
+              done
+          env:
+            # Only unstamped state or the last yes's is cleared; any other stamp is a
+            # later yes's Collector, or an older one its init container clears.
+            - name: TRACEBLOC_STALE_EPOCH
+              value: {{ include "tracebloc.telemetryRecordedEpoch" . | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: queue
+              mountPath: /queue
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "10m"
+              memory: "16Mi"
+      volumes:
+        - name: queue
+          hostPath:
+            path: /var/lib/tracebloc/{{ .Release.Name }}/telemetry
+            type: DirectoryOrCreate
+      terminationGracePeriodSeconds: 5
+      {{- if include "tracebloc.useImagePullSecrets" . }}
+      imagePullSecrets:
+        - name: {{ include "tracebloc.registrySecretName" . }}
+      {{- end }}
+{{- end }}

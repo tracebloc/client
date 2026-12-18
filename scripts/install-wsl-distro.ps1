@@ -77,17 +77,27 @@ function Test-WslDownloadMoving {
 }
 
 # What the WSL distro image's download brought in, as the core's live line shows it
-# (download.sh, _tb_dl_tail): "  1m 05s · 63% · 8.4 MB/s". SECONDS spent; BYTES of
-# TOTAL, the share rounded down (BYTES alone when TOTAL is 0); RATE bytes a second,
+# (download.sh, _tb_dl_tail): "  1m 05s · 1.2 of 3.4 GB · 8.4 MB/s". SECONDS spent; BYTES of
+# TOTAL in TOTAL's unit, rounded down (BYTES alone when TOTAL is 0); RATE bytes a second,
 # none when $null. 1 MB = 1024 KB.
 function Format-DownloadProgress {
   param([long]$Seconds, [long]$Bytes, [long]$Total, $Rate)
   $dot = [string][char]0x00B7
   $time = Format-DownloadTime $Seconds
-  if ($Total -gt 0) { $what = "$([math]::Min(100, [math]::Floor($Bytes * 100.0 / $Total)))%" } else { $what = Format-DownloadBytes $Bytes }
+  if ($Total -gt 0) { $what = Format-DownloadOf $Bytes $Total } else { $what = Format-DownloadBytes $Bytes }
   $text = "  $time $dot $what"
   if ($null -ne $Rate) { $text += " $dot $(Format-DownloadRate ([long]$Rate))" }
   return $text
+}
+# BYTES of TOTAL in TOTAL's unit, rounded down, never past TOTAL: "64 of 900 bytes",
+# "320 of 640 KB", "312 of 840 MB", "1.2 of 3.4 GB" (_tb_dl_of).
+function Format-DownloadOf([long]$Bytes, [long]$Total) {
+  if ($Bytes -gt $Total) { $Bytes = $Total }
+  if ($Total -lt 1KB) { return "$Bytes of $Total bytes" }
+  if ($Total -lt 1MB) { return "$([math]::Floor($Bytes / 1KB)) of $([math]::Floor($Total / 1KB)) KB" }
+  if ($Total -lt 1GB) { return "$([math]::Floor($Bytes / 1MB)) of $([math]::Floor($Total / 1MB)) MB" }
+  $b = [math]::Floor($Bytes * 10.0 / 1GB); $t = [math]::Floor($Total * 10.0 / 1GB)
+  return "$([math]::Floor($b / 10)).$($b % 10) of $([math]::Floor($t / 10)).$($t % 10) GB"
 }
 # "12s", "1m 05s" (_tb_elapsed).
 function Format-DownloadTime([long]$Seconds) {

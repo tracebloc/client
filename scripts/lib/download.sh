@@ -122,9 +122,9 @@ _assert_download_size() {
 #  (curl_secure with -o FILE) is watched: the bytes in FILE, and its size from the
 #  answer's headers (curl -D). Once a second the ticker adds them up and shows them
 #  after the time spent:
-#    ⠋ Installing system tools...  2m 19s · 63% · 8.4 MB/s     every size known
+#    ⠋ Installing system tools...  2m 19s · 1.2 of 3.4 GB · 8.4 MB/s   every size known
 #    ⠋ Installing system tools...  1m 05s · 17 MB · 4.2 MB/s    a size not known
-#  The share is shown only when the line was told every download it makes before the
+#  "1.2 of 3.4 GB" is shown only when the line was told every download it makes before the
 #  first byte (tb_live_expect) and every size is known: it is never estimated. The
 #  speed is the average over the last _TB_DL_WINDOW_S seconds, shown while a download
 #  runs. Plain, nothing is watched or shown, and the log gets nothing new; animating,
@@ -308,18 +308,33 @@ _tb_dl_tick() {
   _TB_DL_TAIL="$(_tb_dl_tail "$_TB_DL_BYTES" "$_TB_DL_TOTAL" "$_TB_DL_KNOWN" "$rate")"
 }
 
-# _tb_dl_tail BYTES TOTAL KNOWN [RATE] -- " · 63% · 8.4 MB/s": the share of TOTAL when
-# KNOWN is 1, else the bytes; then RATE (bytes a second), when given.
+# _tb_dl_tail BYTES TOTAL KNOWN [RATE] -- " · 1.2 of 3.4 GB · 8.4 MB/s": BYTES of TOTAL
+# when KNOWN is 1, else the bytes; then RATE (bytes a second), when given.
 _tb_dl_tail() {
   local s
   if [[ "$3" == 1 ]] && (( $2 > 0 )); then
-    s=$(( $1 * 100 / $2 )); (( s <= 100 )) || s=100
-    s="${s}%"
+    s="$(_tb_dl_of "$1" "$2")"
   else
     s="$(_tb_dl_bytes "$1")"
   fi
   printf ' · %s' "$s"
   [[ -z "${4:-}" ]] || printf ' · %s' "$(_tb_dl_rate "$4")"
+}
+
+# _tb_dl_of BYTES TOTAL -- BYTES of TOTAL in TOTAL's unit, rounded down, never past TOTAL:
+# "64 of 900 bytes", "320 of 640 KB", "312 of 840 MB", "1.2 of 3.4 GB" (1 MB = 1024 KB).
+_tb_dl_of() {
+  local b="${1:-0}" t="${2:-0}" d u
+  (( b <= t )) || b=$t
+  if (( t < 1024 )); then d=1; u=bytes
+  elif (( t < 1048576 )); then d=1024; u=KB
+  elif (( t < 1073741824 )); then d=1048576; u=MB
+  else
+    printf '%s.%s of %s.%s GB' "$(( b / 1073741824 ))" "$(( b % 1073741824 * 10 / 1073741824 ))" \
+      "$(( t / 1073741824 ))" "$(( t % 1073741824 * 10 / 1073741824 ))"
+    return
+  fi
+  printf '%s of %s %s' "$(( b / d ))" "$(( t / d ))" "$u"
 }
 
 # _tb_dl_bytes BYTES -- "64 bytes", "640 KB", "312 MB", "1.2 GB", whole units rounded

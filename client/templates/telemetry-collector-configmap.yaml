@@ -230,6 +230,14 @@ data:
       # one above), but `beginning` for a file with no stored offset -- so a pod
       # that ran and exited while the Collector was restarting is read late
       # instead of skipped. See the template comment above the include list.
+      #
+      # `beginning` EXCEPT once the answer is followed (usageReporting.followAnswer):
+      # these pods keep logging while the Collector is removed (answer not yes),
+      # kubelet retains those files, and a later yes starts a Collector with no
+      # stored offset for them -- `beginning` would ship events written before
+      # consent. So under followAnswer the receiver reads from `end`.
+      # TRADE-OFF: a short-lived pod that ran while the Collector restarted is
+      # then skipped whole, as the long-lived receiver does.
       # scripts/tests/collector-offsets-persisted.sh holds EVERY file_log
       # receiver to persisted offsets and to the same parser, so this block
       # cannot lose either while the one above keeps it.
@@ -239,7 +247,7 @@ data:
           - {{ . | quote }}
           {{- end }}
         storage: file_storage
-        start_at: beginning
+        start_at: {{ ternary "end" "beginning" (eq (toString (default (dict) (default (dict) .Values.telemetryCollector).usageReporting).followAnswer) "true") }}
         include_file_path: true
         operators:
           - type: container

@@ -45,11 +45,22 @@ metadata:
     {{ include "tracebloc.telemetryStateAnnotation" . }}: {{ $state | quote }}
 data:
   state: {{ $state | quote }}
+  {{- $epoch := include "tracebloc.telemetryAnswerEpoch" . }}
+  {{- if and (not $epoch) (eq (toString ((default (dict) (default (dict) .Values.telemetryCollector).usageReporting).followAnswer)) "true") }}
+  {{- $epoch = include "tracebloc.telemetryRecordedEpoch" . }}
+  {{- end }}
+  {{- with $epoch }}
+  # The current yes's epoch, or the last one carried through a not-yes interval so the
+  # purge knows whose state to clear (tracebloc.telemetryAnswerEpoch).
+  answerEpoch: {{ . | quote }}
+  {{- end }}
   # WHY, in the operator's terms — the state alone does not say what to do next.
   reason: {{ if eq $state "enabled" -}}
     "The Collector is running. Class A container stdout is forwarded to the tracebloc backend."
   {{- else if eq $state "disabled-by-operator" -}}
     "telemetryCollector.enabled is explicitly false in this release's values. Nothing is collected, by choice."
+  {{- else if eq $state "off-usage-reporting-not-yes" -}}
+    "telemetryCollector.usageReporting.followAnswer is on and the account's answer to usage reporting, as the installer read it, is not yes. No usage event leaves, and a purge DaemonSet clears the Collector's stored offsets and queue on every node, so a later yes resumes from nothing written meanwhile. Metering does not go through the Collector and is unaffected."
   {{- else -}}
     {{ printf "No Collector: nobody set telemetryCollector.enabled, and this release carries no Class A container lists — helm DELETES a key set to null and does not coalesce chart defaults back under --reuse-values, so a release predating the Collector arrives without them. Upgrading with --reset-then-reuse-values (which auto-upgrade uses) restores them — on the next chart upgrade, which is the next auto-upgrade tick that finds a newer published chart or a `helm upgrade` you run; nothing re-renders this release by itself." | quote }}
   {{- end }}
