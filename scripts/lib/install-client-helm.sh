@@ -335,6 +335,14 @@ _client_helm_one_client_guard() {
     info "Updating the existing secure environment (namespace '${existing_ns}')."
     namespace="$existing_ns"
   fi
+  # The last read before this run writes its stage into that release: an earlier read that
+  # was skipped (an API that did not answer) must not let this upgrade switch the stage.
+  # An unreadable stage refuses too (assess.sh's stage-unread); no reader is a refusal.
+  if [[ -n "$existing_ns" ]]; then
+    declare -F _assess_stage_mismatch >/dev/null 2>&1 \
+      || error "Refusing to install: the stage of the secure environment already here cannot be compared with this command."
+    if _assess_stage_mismatch "$existing_ns" "${INSTALLED_CLIENT_RELEASE:-}"; then _assess_refuse_stage_mismatch; fi
+  fi
 
   # Both credentials go into SINGLE-quoted YAML scalars through the shared escaper,
   # so no character in them can corrupt the values file (_sanitize_credential

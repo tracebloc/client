@@ -530,6 +530,13 @@ _reconcile_adopted_client() {
   fi
 
   namespace="$_ns"
+  # The last read before this run writes its stage into that release, as the one-client
+  # guard's is on the install path (which an adopt returns ahead of): an earlier read that
+  # was skipped (an API that did not answer) must not let this upgrade switch the stage. An
+  # unreadable stage refuses too (assess.sh's stage-unread); no reader is a refusal.
+  declare -F _assess_stage_mismatch >/dev/null 2>&1 \
+    || error "Refusing to reconcile: the stage of the secure environment already here cannot be compared with this command."
+  if _assess_stage_mismatch "$_ns" "$_rel"; then _assess_refuse_stage_mismatch; fi
   info "This machine already runs a secure environment — reconciling '${_rel}' (namespace '${_ns}') in place."
 
   _ensure_helm_runnable

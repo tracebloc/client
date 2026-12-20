@@ -554,7 +554,7 @@ _assess_k3s_on_context() {   # CTX [MODE]
 # release. On Linux through the host's k3s (_assess_classify_k3s); on a Mac through the
 # kube-context of the node in Apple's VM, which has no systemd or k3s files to read first
 # (_assess_k3s_pinned). Not the WSL client run, which the cluster run before it assessed.
-# Ends the run on a mismatch or an unreadable release stage; a cluster that does not answer is no mismatch.
+# Ends the run on a mismatch or an unreadable stage; a cluster that does not answer is read again by _client_helm_one_client_guard.
 _assess_forced_stage_check() {
   [[ "$(tb_wsl_phase 2>/dev/null)" != "client" ]] || return 0
   [[ "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "k3s" ]] || return 0
