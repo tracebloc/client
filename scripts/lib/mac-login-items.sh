@@ -670,7 +670,7 @@ _mac_ct_after_install_call() {
 # the trap: bash 3.2 does not run a trap again for the signal it is already handling, so a
 # re-raise there never reaches the caller's trap (the nightly's macOS shard failed on exactly this).
 _mac_ct_runner_after_install_wait() {
-  local pid rc=0 n=0 phase=downloads probe old_int count
+  local pid rc=0 n=0 phase=downloads probe old_int count run ran shown="" t0=$SECONDS
   _mac_ct_int_hit=""
   ( trap - ERR; set +e; _mac_ct_after_install_call "$1" "$2" "$3" </dev/null >"${4:-/dev/null}" 2>&1 ) &
   pid=$!
@@ -686,9 +686,20 @@ _mac_ct_runner_after_install_wait() {
       # timeout, a denied request, no kubectl) leaves the downloads line as it is.
       if [[ "$probe" -eq 1 ]]; then phase=restart; tb_live_quiet "Restarting your secure environment..."
       else
+        # A training in the VM holds the restart back: its line names it, and
+        # a new set is said once; a read that cannot tell keeps the line as it is.
+        if [[ "$probe" -eq 0 && -z "$_mac_ct_int_hit" ]]; then
+          ran=0; run="$(_mac_ct_training_running "$2" "$3")" || ran=$?
+          [[ -z "$_mac_ct_int_hit" ]] || ran=2   # an interrupt landed during the read: say nothing more
+          if [[ "$ran" -eq 0 && "$run" != "$shown" ]]; then
+            _mac_ct_training_wait_say "$run" "$(( SECONDS - t0 ))"; tb_live_quiet "Waiting for the training (${run}) to end before the restart..."; shown="$run"
+          elif [[ "$ran" -eq 1 && -n "$shown" ]]; then
+            tb_live_quiet "Waiting for downloads to finish before the restart..."; shown=""
+          fi
+        fi
         # A read that fails, or a probe that cannot tell, clears the count: it is no longer refreshed.
         count=""
-        if [[ "$probe" -eq 0 && -z "$_mac_ct_int_hit" ]]; then count="$(_mac_ct_images_present "$2" "$3")" || count=""; fi
+        if [[ "$probe" -eq 0 && -z "$shown" && -z "$_mac_ct_int_hit" ]]; then count="$(_mac_ct_images_present "$2" "$3")" || count=""; fi
         tb_live_detail "$count"
       fi
     fi
@@ -721,6 +732,33 @@ _mac_ct_node_answers() {
     *"Unable to connect to the server"*) return 1 ;;
   esac
   return 2
+}
+
+# _mac_ct_training_running KCFG NS -- "experiment 17" for the trainings in the VM the CLI's restart
+# waits for: running or pending training pods off the runner's node (a GPU job runs on the host).
+# One without TRACEBLOC_EXPERIMENT_ID is named by its pod. Returns 1 when none, 2 unreadable.
+TB_MAC_CT_RUNNER_NODE="apple-gpu"   # the runner's node, the CLI's runner.NodeName
+_mac_ct_training_running() {
+  local rows
+  rows="$(_bounded 10 kubectl --kubeconfig "$1" --request-timeout=5s -n "$2" get pods -l tracebloc.io/workload=training \
+    -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.status.phase}{"\t"}{range .spec.containers[*].env[?(@.name=="TRACEBLOC_EXPERIMENT_ID")]}{.value}{end}{"\n"}{end}' \
+    </dev/null 2>/dev/null)" || return 2
+  printf '%s\n' "$rows" | awk -F '\t' -v gpu="$TB_MAC_CT_RUNNER_NODE" '
+    $2 == "" || $2 == gpu || ($3 != "Running" && $3 != "Pending") { next }
+    { id = ($4 ~ /^[0-9]+$/) ? $4 : ""; if (id != "") { if (!(id in e)) { e[id] = 1; ids = ids (ne++ ? ", " : "") id } }
+      else { pods = pods (np++ ? ", " : "") $1 } }
+    END { if (ne + np < 1) exit 1
+          if (ne) printf "experiment%s %s", (ne > 1 ? "s" : ""), ids
+          if (np) printf "%spod%s %s", (ne ? "; " : ""), (np > 1 ? "s" : ""), pods }'
+}
+
+# _mac_ct_training_wait_say RUN N -- says, N wall-clock seconds into the CLI's wait, that the restart waits
+# for RUN, for how long at most, that it goes on by itself, and where RUN's progress shows.
+_mac_ct_training_wait_say() {
+  local left=$(( TRACEBLOC_MAC_CT_AFTER_INSTALL_WAIT_S - $2 ))
+  local m=$(( (left + 59) / 60 ))
+  (( m > 0 )) || m=1
+  info "A training (${1}) is running on this machine, so the restart waits until it ends: at most ${m} more minute$( (( m == 1 )) || echo s), then the restart is skipped. The training is not stopped and nothing is needed from you; this goes on by itself. See the training's progress on your dashboard: tracebloc open"
 }
 
 # _mac_ct_images_present KCFG NS -- "K of N images": of the images NS's pods declare, those
