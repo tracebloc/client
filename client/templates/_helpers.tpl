@@ -1319,7 +1319,7 @@ images.busybox:
   registry: docker.io
   repository: library/busybox
   tag: "1.38"
-  digest: "sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
+  digest: "sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
   digestFor: "library/busybox:1.38"
 {{- end -}}
 
@@ -3079,7 +3079,7 @@ failing the render on a nil pointer.
 {{- $digest := $img.digest | default "" -}}
 {{- $tag := $img.tag | default "prod" -}}
 {{- if $digest -}}
-{{- if has $digest (list "sha256:70b9605a3d94da6b602260f1408b19624e939893c30b12f89bdc9f04ef311e38" "sha256:f1047487b225575c8453b224038ca56fa7af9b17715900602fc1e918c4e3c66c" "sha256:d94b15942e7d6e4bcbc8f4a10d570f9058cea3b842b79dfbae9a79371ceff3ee" "sha256:31fe86bd6777894b98059c3dd3f678e8ef6f164eaa44cdcfd9b1790d7a24a470" "sha256:0050bd8f38d07bed86a4f5b5791314516efd47134c98ee75a8968471aa2ebc93" "sha256:f58060c5bba7e88190725c6f4c980c45bc39cad186f507dd5557522db7cda35d") -}}
+{{- if has $digest (list "sha256:a15a742732ee9351593b1e84d8ed0f0a54295188ab64644ac62b22c6f450cecd" "sha256:70b9605a3d94da6b602260f1408b19624e939893c30b12f89bdc9f04ef311e38" "sha256:f1047487b225575c8453b224038ca56fa7af9b17715900602fc1e918c4e3c66c" "sha256:d94b15942e7d6e4bcbc8f4a10d570f9058cea3b842b79dfbae9a79371ceff3ee" "sha256:31fe86bd6777894b98059c3dd3f678e8ef6f164eaa44cdcfd9b1790d7a24a470" "sha256:0050bd8f38d07bed86a4f5b5791314516efd47134c98ee75a8968471aa2ebc93" "sha256:f58060c5bba7e88190725c6f4c980c45bc39cad186f507dd5557522db7cda35d") -}}
 8.4
 {{- else if eq $digest "sha256:f546e47fb339e0982c902cef063b081ccf2cbbaf35b475287d583b9bf3163354" -}}
 5.7

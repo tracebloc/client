@@ -1901,7 +1901,7 @@ images:
     # the helper still maps that digest to "5.7", so the guard stays armed for it.
     # An edge MIGRATED by the migration Job carries `tag: "8.4"` + `digest: ""` in its
     # own values; that keeps rendering the 8.4 float and reads 8.4.
-    digest: "sha256:70b9605a3d94da6b602260f1408b19624e939893c30b12f89bdc9f04ef311e38"
+    digest: "sha256:a15a742732ee9351593b1e84d8ed0f0a54295188ab64644ac62b22c6f450cecd"
   busybox:
     # A THIRD-PARTY DOCKER HUB IMAGE, which this block does not look like.
     # `images.busybox` sits beside tracebloc's own images, so it reads as ours;
@@ -1919,7 +1919,7 @@ images:
     repository: library/busybox
     tag: "1.38"
     # PINNED, same provenance and same watch as the collector.
-    digest: "sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
+    digest: "sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
     # `<repository>:<tag>` the digest above was resolved for. Empty = the chart
     # default identity for the chart's own pin, your image for your own digest.
     digestFor: ""
