@@ -1275,8 +1275,8 @@ TB_MAC_CT_LAN_WAIT_S=120
 # --noproxy '*': the port is this Mac's own loopback, so no proxy is ever asked, ALL_PROXY
 # included, which NO_PROXY's export does not cover. A proxy's own refusal is a curl 56, the
 # gate's reading of the Local Network refusal.
-# Capture-then-slice, never `sed | head -n 1`: head closes the pipe early (the
-# early-close rule, .cursor/BUGBOT.md). base64's own status is read, so a value that
+# Capture-then-slice, never `sed | head -n 1`: head closes the pipe early, which
+# pipefail turns into a failure. base64's own status is read, so a value that
 # does not decode is refused by name rather than handed to curl as a partial file.
 # _mac_ct_api_try runs with bash -x held off, the secret it holds out of the trace (output.sh);
 # _tb_untraced__mac_ct_api_try below is the function itself.
