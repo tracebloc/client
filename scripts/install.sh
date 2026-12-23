@@ -234,6 +234,26 @@ BRANCH="${TRACEBLOC_BRANCH:-}"
 # install-bootstrap.bats reads the variable's name and the substrates from the
 # install contract (scripts/spec/install-record.schema.json).
 [[ -n "${TRACEBLOC_SUBSTRATE:-}" ]] && _tb_bail_ok=0
+# A TRACEBLOC_ variable this bootstrap does not read is not judged here: the known set is
+# every installer source's, and none is downloaded yet. It only asks for the name check:
+# on a healthy machine the bailout below fetches the installer, which names the setting
+# (TRACEBLOC_SETTINGS_CHECK_ONLY: tb_warn_unknown_settings, then it stops, touching
+# nothing), and this bootstrap then hands to the home screen as the bailout does. Any
+# other machine goes to the full install, whose validate_config names it. The core
+# cannot do the handing: a healthy native k3s re-run does not end at the home screen
+# there, it moves the node forward (assess_existing_install).
+# install-bootstrap.bats holds this list to the names this file reads.
+# Only this bootstrap sets it, so one left in the environment is never read as its request.
+unset TRACEBLOC_SETTINGS_CHECK_ONLY
+_tb_name_check=0
+_tb_name_only=0
+_tb_own_settings=" TRACEBLOC_ALLOW_UNVERIFIED TRACEBLOC_BANNER_SHOWN TRACEBLOC_BRANCH TRACEBLOC_CA_BUNDLE TRACEBLOC_CLUSTER_NAME TRACEBLOC_COSIGN TRACEBLOC_DOCTOR_TIMEOUT TRACEBLOC_ENV TRACEBLOC_FORCE_REINSTALL TRACEBLOC_INSTALL_REF TRACEBLOC_LAUNCH_PATH TRACEBLOC_PLAIN TRACEBLOC_RECORD_HOME TRACEBLOC_REF TRACEBLOC_SETTINGS_CHECK_ONLY TRACEBLOC_SOURCE_REPO TRACEBLOC_SOURCE_URL TRACEBLOC_SUBSTRATE TRACEBLOC_UPGRADE_CLI "
+if [[ "$_tb_bail_ok" == "1" ]]; then
+  while IFS= read -r _a; do
+    [[ -n "${!_a:-}" ]] || continue
+    case "$_tb_own_settings" in *" $_a "*) ;; *) _tb_name_check=1; break ;; esac
+  done < <(compgen -e | grep -E '^TRACEBLOC_[A-Za-z0-9_]*$' || true)
+fi
 for _a in "$@"; do
   case "$_a" in
     --force|--reinstall) _tb_bail_ok=0; _tb_force=1 ;;
@@ -378,23 +398,34 @@ _tb_stage_matches() {
 }
 [[ "$_tb_bail_ok" == "1" ]] && command -v tracebloc >/dev/null 2>&1 && ! _tb_stage_matches && _tb_bail_ok=0
 
+# _tb_hand_to_home -- the bailout's answer: say so and hand to the interactive home screen
+# (exec replaces this process).
+_tb_hand_to_home() {
+  printf '  %s✔%s tracebloc is already set up · nothing to install\n' "$_G" "$_R"
+  # What machines read off this answer (e2e's reinstall journey): only when no person watches.
+  [[ -t 1 ]] || printf '  ✓ Already set up and healthy — nothing to download or install.\n'
+  printf '\n  Run %s`tracebloc`%s to manage your secure environment.\n\n' "$_C" "$_R"
+  # Under `curl … | bash` stdin is the install pipe, so give the home screen
+  # the user's real terminal instead — but only when /dev/tty is actually
+  # OPENABLE (a readable device node with no controlling terminal — e.g. under
+  # CI / a detached session — still fails to open, which would abort the exec);
+  # otherwise /dev/null, never the pipe. exec only returns if it FAILED to
+  # replace the process — surface that instead of a silent exit 0.
+  if { : </dev/tty; } 2>/dev/null; then exec tracebloc </dev/tty; else exec tracebloc </dev/null; fi
+  printf '  %sCould not launch tracebloc automatically — run %stracebloc%s%s to use it.%s\n' "$_B" "$_C" "$_R" "$_B" "$_R" >&2
+  exit 1
+}
+
 if [[ "$_tb_bail_ok" == "1" ]] && command -v tracebloc >/dev/null 2>&1; then
   printf '\n'
   if _tb_check_healthy; then
-    printf '  %s✔%s tracebloc is already set up · nothing to install\n' "$_G" "$_R"
-    # What machines read off this answer (e2e's reinstall journey): only when no person watches.
-    [[ -t 1 ]] || printf '  ✓ Already set up and healthy — nothing to download or install.\n'
-    printf '\n  Run %s`tracebloc`%s to manage your secure environment.\n\n' "$_C" "$_R"
-    # Hand off to the interactive home screen (exec replaces this process).
-    # Under `curl … | bash` stdin is the install pipe, so give the home screen
-    # the user's real terminal instead — but only when /dev/tty is actually
-    # OPENABLE (a readable device node with no controlling terminal — e.g. under
-    # CI / a detached session — still fails to open, which would abort the exec);
-    # otherwise /dev/null, never the pipe. exec only returns if it FAILED to
-    # replace the process — surface that instead of a silent exit 0.
-    if { : </dev/tty; } 2>/dev/null; then exec tracebloc </dev/tty; else exec tracebloc </dev/null; fi
-    printf '  %sCould not launch tracebloc automatically — run %stracebloc%s%s to use it.%s\n' "$_B" "$_C" "$_R" "$_B" "$_R" >&2
-    exit 1
+    if [[ "$_tb_name_check" == "1" ]]; then
+      # Healthy, with a setting this file does not read: the installer names it first.
+      _tb_name_only=1
+      export TRACEBLOC_SETTINGS_CHECK_ONLY=1
+    else
+      _tb_hand_to_home
+    fi
   fi
 fi
 
@@ -1105,6 +1136,15 @@ printf '\n\n'
 
 chmod +x "$TMPDIR/install-k8s.sh"
 
+if [[ "$_tb_name_only" == "1" ]]; then
+  # Names the TRACEBLOC_ setting(s) nothing reads, installs nothing, exits 0; a refusal
+  # ends the run here (set -e). Then the healthy machine's answer, as the bailout gives it.
+  bash "$TMPDIR/install-k8s.sh" "$@"
+  _tb_done=1
+  _tb_boot_live_end; rm -rf "$TMPDIR"   # exec runs no EXIT trap
+  printf '\n'
+  _tb_hand_to_home
+fi
 bash "$TMPDIR/install-k8s.sh" "$@"
 _tb_done=1
 }

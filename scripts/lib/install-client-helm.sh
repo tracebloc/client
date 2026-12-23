@@ -214,6 +214,9 @@ _client_helm_credentials() {
   # Every line from here to the end of the credential prompt holds the password,
   # so it runs with bash -x held off (_tb_trace_off, output.sh).
   { _tb_trace_off; } 2>/dev/null
+  # Set when the sign-in check could not judge the pair (unreachable, 403, 429, 5xx): the
+  # one-client guard reads it, so a pair nobody checked never replaces a working release's.
+  TB_CRED_UNVERIFIED=0
   if [[ "$_noninteractive_creds" == 1 ]]; then
     # Credentials supplied via env — verify once, no prompt, no re-prompt.
     TB_CLIENT_ID=$(_sanitize_credential "$TRACEBLOC_CLIENT_ID")
@@ -225,7 +228,7 @@ _client_helm_credentials() {
       valid)      tb_live_done "Credentials verified" ;;
       invalid)    error "TRACEBLOC_CLIENT_ID / TRACEBLOC_CLIENT_PASSWORD was rejected by tracebloc. Check them against the credential file \`tracebloc client create\` wrote, or create a new pair ($(_credential_file_cmd)), load it ($(_credential_file_load_cmd)) and re-run." ;;
       inactive)   error "This tracebloc account is not active yet. Check your email for the activation link, then re-run." ;;
-      unverified) tb_live_done; warn "Couldn't reach tracebloc to verify credentials right now — continuing (the secure environment will stay offline if they are wrong)." ;;
+      unverified) tb_live_done; TB_CRED_UNVERIFIED=1; warn "Couldn't reach tracebloc to verify credentials right now (a fresh secure environment will stay offline if they are wrong)." ;;
     esac
   else
 
@@ -290,7 +293,8 @@ _client_helm_credentials() {
         error "This tracebloc account is not active yet. Check your email for the activation link, then re-run." ;;
       unverified)
         tb_live_done
-        warn "Couldn't reach tracebloc to verify your credentials right now — continuing."
+        TB_CRED_UNVERIFIED=1
+        warn "Couldn't reach tracebloc to verify your credentials right now."
         hint "If they are wrong, your secure environment will stay offline at $(_dashboard_url) after install."
         break ;;
     esac
@@ -325,6 +329,28 @@ _client_helm_one_client_guard() {
   fi
   if [[ -n "$existing_id" && "$existing_id" != "$TB_CLIENT_ID" ]]; then
     _refuse_other_client_id "$existing_id" "$existing_ns"
+  fi
+  # A pair the sign-in check could not judge is carried on with over a fresh install (nothing is
+  # lost: a wrong pair just leaves the client offline). Over a release that already holds a working
+  # credential for this Client ID it is not: the upgrade below would swap that credential for an
+  # unchecked one. Refuse, and leave the environment as it is. The password the operator kept
+  # from the stored values (the prompt's Enter) is the working one, so it passes, and so does the
+  # one tracebloc just issued in the credential-rejected repair: the installed one is the refused one.
+  if [[ "${TB_CRED_UNVERIFIED:-0}" == 1 && "${TRACEBLOC_CREDENTIAL_REISSUED:-0}" != 1 \
+        && -n "$existing_id" && "$existing_id" == "$TB_CLIENT_ID" ]]; then
+    local _kept=0
+    { _tb_trace_off; } 2>/dev/null
+    if [[ -n "$default_client_password" && "$TB_CLIENT_PASSWORD" == "$default_client_password" ]]; then
+      _kept=1
+    fi
+    _tb_trace_on
+    if [[ "$_kept" != 1 ]]; then
+      echo ""
+      warn "Couldn't check this password with tracebloc right now (it didn't answer, or answered that it can't sign in)."
+      hint "The secure environment already running here was left exactly as it was."
+      hint "Re-run when tracebloc answers, so the password can be checked before it replaces the working one."
+      error "Refusing to replace the working credentials of the installed secure environment with an unchecked password."
+    fi
   fi
 
   # Same client under a DIFFERENT namespace (an older installer's fixed `tracebloc`):

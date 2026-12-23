@@ -183,6 +183,18 @@ trap 'exit 143' TERM
 #  trailing blank-line pair (the run-through's spacing). Step b owns the prerequisites
 #  AND the tracebloc CLI (moved out of provisioning — step d needs it to sign in).
 main() {
+  # install.sh's healthy bailout found a TRACEBLOC_ variable it does not read and asks only
+  # for the name check (the known set is every installer source's, and only this run has
+  # them): name each such setting, touch nothing, and stop with 0 so the bootstrap hands
+  # the healthy machine to the home screen. Terminal like --help, so no run event either, and it runs before _main_dispatch: a refusal there
+  # (the Mac floor, the k3d check, a flag) would end the bootstrap's run before the home screen.
+  if [[ "${TRACEBLOC_SETTINGS_CHECK_ONLY:-}" == "1" ]]; then
+    trap - EXIT
+    tb_warn_unknown_settings
+    _tb_done=1
+    exit 0
+  fi
+
   _main_dispatch "$@"
   _main_begin "$@"
   _main_steps_a_to_c

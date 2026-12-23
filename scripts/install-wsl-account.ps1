@@ -204,8 +204,10 @@ function Get-CliInstallCommand {
   return "try { `$f = Join-Path ([IO.Path]::GetTempPath()) ('tracebloc-cli-install-' + [guid]::NewGuid().ToString('N') + '.ps1'); " +
     "Invoke-WebRequest -UseBasicParsing -Uri '$TRACEBLOC_CLI_INSTALL_URL' -OutFile `$f -ErrorAction Stop; " +
     "`$got = (Get-FileHash -Algorithm SHA256 -LiteralPath `$f -ErrorAction Stop).Hash.ToLower(); " +
-    "`$s = [IO.File]::ReadAllText(`$f); Remove-Item -LiteralPath `$f -Force -ErrorAction SilentlyContinue } " +
-    "catch { [Console]::Error.WriteLine('The tracebloc CLI installer could not be downloaded from $TRACEBLOC_CLI_INSTALL_URL (' + `$_.Exception.Message + ')'); exit 2 }; " +
+    "`$s = [IO.File]::ReadAllText(`$f) } " +
+    "catch { [Console]::Error.WriteLine('The tracebloc CLI installer could not be downloaded from $TRACEBLOC_CLI_INSTALL_URL (' + `$_.Exception.Message + ')'); exit 2 } " +
+    # finally, not the end of the try: a cut download or a file an antivirus scan holds throws before it, and exit 2 must not leave the .ps1 in %TEMP%.
+    "finally { if (`$f) { Remove-Item -LiteralPath `$f -Force -ErrorAction SilentlyContinue } }; " +
     "if (-not '$want' -or `$got -ne '$want') { [Console]::Error.WriteLine('The tracebloc CLI installer from $TRACEBLOC_CLI_INSTALL_URL does not match its pinned sha256 ($want), so it was not run. Something between this machine and GitHub changed the file.'); exit 97 }; " +
     "Invoke-Expression `$s"
 }
@@ -250,7 +252,12 @@ function Install-HostCli {
       if ($tail.Count) { foreach ($l in $tail) { Log "$l".Trim() }; break }
     }
   }
-  Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+  # A killed child can still hold its logs for a moment: retry, as Remove-InstallerTemp does.
+  for ($try = 0; $try -lt 5; $try++) {
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    if (-not ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $err))) { break }
+    Start-Sleep -Milliseconds 200
+  }
   # A clean exit is proven only by the exe where that installer puts it: a
   # tracebloc on this process's PATH predates it, and is kept below only as the
   # CLI already here, with a warning.
