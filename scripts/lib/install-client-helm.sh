@@ -340,7 +340,15 @@ _client_helm_one_client_guard() {
         && -n "$existing_id" && "$existing_id" == "$TB_CLIENT_ID" ]]; then
     local _kept=0
     { _tb_trace_off; } 2>/dev/null
-    if [[ -n "$default_client_password" && "$TB_CLIENT_PASSWORD" == "$default_client_password" ]]; then
+    # The prompt loads `default_client_password` only when it offers the previous settings, so an
+    # env pair, a declined default or an ID-only run reaches here without it: read the stored
+    # password from the values file, for the same Client ID, so the same password is never refused.
+    local _stored_pw="$default_client_password"
+    if [[ -z "$_stored_pw" && -f "$values_file" \
+          && "$(_extract_yaml_value "$values_file" "clientId")" == "$TB_CLIENT_ID" ]]; then
+      _stored_pw=$(_extract_yaml_value "$values_file" "clientPassword")
+    fi
+    if [[ -n "$_stored_pw" && "$TB_CLIENT_PASSWORD" == "$_stored_pw" ]]; then
       _kept=1
     fi
     _tb_trace_on

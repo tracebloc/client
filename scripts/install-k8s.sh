@@ -190,6 +190,8 @@ main() {
   # (the Mac floor, the k3d check, a flag) would end the bootstrap's run before the home screen.
   if [[ "${TRACEBLOC_SETTINGS_CHECK_ONLY:-}" == "1" ]]; then
     trap - EXIT
+    # validate_config's pair, in its order: a retired setting is a known name.
+    tb_say_ignored_settings
     tb_warn_unknown_settings
     _tb_done=1
     exit 0

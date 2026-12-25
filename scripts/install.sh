@@ -411,6 +411,8 @@ _tb_hand_to_home() {
   # CI / a detached session — still fails to open, which would abort the exec);
   # otherwise /dev/null, never the pipe. exec only returns if it FAILED to
   # replace the process — surface that instead of a silent exit 0.
+  # The name-only path exported TRACEBLOC_SETTINGS_CHECK_ONLY for the core; the CLI must not inherit it.
+  unset TRACEBLOC_SETTINGS_CHECK_ONLY
   if { : </dev/tty; } 2>/dev/null; then exec tracebloc </dev/tty; else exec tracebloc </dev/null; fi
   printf '  %sCould not launch tracebloc automatically — run %stracebloc%s%s to use it.%s\n' "$_B" "$_C" "$_R" "$_B" "$_R" >&2
   exit 1
@@ -1103,48 +1105,65 @@ ensure_cosign() {
   return 0
 }
 
-# The signed manifest first, so no sub-script is fetched before it can be checked.
-verify_installer_manifest
+_tb_fetch_core() {
+  # The signed manifest first, so no sub-script is fetched before it can be checked.
+  verify_installer_manifest
 
-# ── Banner ───────────────────────────────────────────────────────────────────
-# Draw the first-run title here (mirrors output.sh::print_banner) so the
-# curl|bash path shows it above "Downloading". Export TRACEBLOC_BANNER_SHOWN
-# so the install-k8s.sh we're about to fetch doesn't draw a SECOND banner, and
-# TRACEBLOC_INSTALL_REF so its title can state the version on the direct path.
-export TRACEBLOC_BANNER_SHOWN=1
-export TRACEBLOC_INSTALL_REF="$REF"
-_tb_ver_suffix=""
-case "$REF" in
-  v[0-9]*) _tb_ver_suffix="${_D} · ${REF}${_R}" ;;   # only a real vX.Y.Z tag is a "version"
-esac
-printf '\n\n'
-printf '  %s%stracebloc%s%s\n' "$_B" "$_C" "$_R" "$_tb_ver_suffix"
-printf '\n'
-printf '  Setting up tracebloc on your machine\n'
-printf '\n'
-printf '  %s─────────────────────────────────────────────%s\n' "$_D" "$_R"
-printf '\n\n'
-printf '  %sDownloading%s\n' "$_B" "$_R"
-printf '\n'
+  # ── Banner ───────────────────────────────────────────────────────────────────
+  # Draw the first-run title here (mirrors output.sh::print_banner) so the
+  # curl|bash path shows it above "Downloading". Export TRACEBLOC_BANNER_SHOWN
+  # so the install-k8s.sh we're about to fetch doesn't draw a SECOND banner, and
+  # TRACEBLOC_INSTALL_REF so its title can state the version on the direct path.
+  export TRACEBLOC_BANNER_SHOWN=1
+  export TRACEBLOC_INSTALL_REF="$REF"
+  _tb_ver_suffix=""
+  case "$REF" in
+    v[0-9]*) _tb_ver_suffix="${_D} · ${REF}${_R}" ;;   # only a real vX.Y.Z tag is a "version"
+  esac
+  # A healthy machine asked only to name a misspelt setting installs nothing: no title, "Setting up", "Downloading".
+  if [[ "$_tb_name_only" != "1" ]]; then
+    printf '\n\n  %s%stracebloc%s%s\n\n  Setting up tracebloc on your machine\n\n  %s─────────────────────────────────────────────%s\n\n\n  %sDownloading%s\n\n' "$_B" "$_C" "$_R" "$_tb_ver_suffix" "$_D" "$_R" "$_B" "$_R"
+  fi
 
-fetch_subscripts
-verify_against_manifest
+  fetch_subscripts
+  verify_against_manifest
 
-# Spacing before install-k8s.sh's first step, "[1/6] Checking your machine" (its
-# banner is suppressed by TRACEBLOC_BANNER_SHOWN).
-printf '\n\n'
+  # Spacing before install-k8s.sh's first step, "[1/6] Checking your machine" (its
+  # banner is suppressed by TRACEBLOC_BANNER_SHOWN).
+  printf '\n\n'
 
-chmod +x "$TMPDIR/install-k8s.sh"
+  chmod +x "$TMPDIR/install-k8s.sh"
+}
 
 if [[ "$_tb_name_only" == "1" ]]; then
-  # Names the TRACEBLOC_ setting(s) nothing reads, installs nothing, exits 0; a refusal
-  # ends the run here (set -e). Then the healthy machine's answer, as the bailout gives it.
-  bash "$TMPDIR/install-k8s.sh" "$@"
+  # Names the TRACEBLOC_ setting(s) nothing reads, installs nothing, exits 0. The check is
+  # advisory, so a machine that is healthy is never kept from its home screen by it:
+  # anything that goes wrong BEFORE the core runs (no network, the
+  # manifest or a digest refused, no sha256 tool) skips the check and the bootstrap
+  # hands to the home screen. Nothing fetched is run in that case. A refusal by the core
+  # itself still ends the run here, with its own status. The subshell has no EXIT trap of
+  # ours, so it ends a live line itself; `.core-ran` says how far it got.
+  set +e
+  (
+    set -e
+    trap '_tb_rc=$?; _tb_boot_live_end; if [ "$_tb_rc" -eq 0 ] && [ "$_tb_done" != 1 ]; then _tb_rc=1; fi; exit "$_tb_rc"' EXIT
+    _tb_fetch_core
+    : >"$TMPDIR/.core-ran"
+    bash "$TMPDIR/install-k8s.sh" "$@"
+    _tb_done=1
+  )
+  _tb_rc=$?
+  set -e
+  if [[ "$_tb_rc" != 0 ]]; then
+    if [[ -f "$TMPDIR/.core-ran" ]]; then exit "$_tb_rc"; fi
+    printf '  [WARN]  Could not check your TRACEBLOC_ settings this time, so none was checked; nothing was changed.\n' >&2
+  fi
   _tb_done=1
   _tb_boot_live_end; rm -rf "$TMPDIR"   # exec runs no EXIT trap
   printf '\n'
   _tb_hand_to_home
 fi
+_tb_fetch_core
 bash "$TMPDIR/install-k8s.sh" "$@"
 _tb_done=1
 }
