@@ -621,8 +621,8 @@ function Assert-HostProxy {
 # The tracebloc CLI's own Windows installer, at a pinned release, and its sha256: a
 # download with other bytes is not run (Install-HostCli). Stamped from
 # scripts/spec/facts.env (CLI_VERSION, CLI_INSTALL_PS1_SHA256) by tooling/check-facts.sh --write.
-$TRACEBLOC_CLI_VERSION = "v0.14.31"
-$TRACEBLOC_CLI_INSTALL_SHA256 = "506cb79619880e12b30f66deebd3b5be89f0ef827c98e8c4e5bc6f542e71ae35"
+$TRACEBLOC_CLI_VERSION = "v0.14.113"
+$TRACEBLOC_CLI_INSTALL_SHA256 = "4fa0ff835bb43e6dc7b2a1956961b6b57f1538cbfb2e5051e801751f1da2a854"
 $TRACEBLOC_CLI_INSTALL_URL = "https://github.com/tracebloc/cli/releases/download/$TRACEBLOC_CLI_VERSION/install.ps1"
 
 # The cluster run's handover (2c): the variable that names the file, the file's

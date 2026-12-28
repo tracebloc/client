@@ -522,6 +522,22 @@ function Resolve-Cosign {
     Warn "TRACEBLOC_COSIGN ($handed) is not cosign $CosignVersion for Windows -- downloading it instead."
   }
 
+  # A run on this machine before kept the build it verified (Save-CosignCache): copied
+  # into this run's folder and hashed there, so the file checked is the file run. Held
+  # to the same checksum as a download, so a changed copy costs the download, never trust.
+  $cached = Get-CosignCacheFile
+  if ($cached -and (Test-Path -LiteralPath $cached -PathType Leaf)) {
+    try {
+      Copy-Item -LiteralPath $cached -Destination $bin -Force -ErrorAction Stop
+      if ((Get-Sha256 $bin) -eq $want) {
+        Log "cosign $CosignVersion reused from $cached (checksum-verified)"
+        return $bin
+      }
+      Log "cosign bootstrap: $cached is not the pinned build -- downloading it again"
+    } catch { Log "cosign bootstrap: could not reuse $cached ($($_.Exception.Message))" }
+    Remove-Item -LiteralPath $bin -Force -ErrorAction SilentlyContinue
+  }
+
   # Set expectations BEFORE the big fetch: this is the bootstrap's one large
   # download, and during v1.9.7-rc.1 FR a healthy install got killed as
   # "frozen" in exactly this window. The size is cosign-windows-amd64.exe's
@@ -539,7 +555,32 @@ function Resolve-Cosign {
     return $null
   }
   Log "cosign $CosignVersion downloaded and checksum-verified ($([math]::Round($sw.Elapsed.TotalSeconds))s)"
+  Save-CosignCache -Bin $bin
   return $bin
+}
+
+# Where a verified cosign is kept between runs, so a re-run does not download ~180 MB
+# again (W-13): one folder per pinned version under the user's ~\.tracebloc. $null when
+# there is no USERPROFILE.
+function Get-CosignCacheFile {
+  if (-not $env:USERPROFILE) { return $null }
+  return (Join-Path (Join-Path (Join-Path (Join-Path $env:USERPROFILE '.tracebloc') 'cache') "cosign-$CosignVersion") 'cosign.exe')
+}
+
+# Keeps the verified BIN for the next run, and removes the builds of other pins. Never
+# fatal: a run that cannot keep it only downloads it again next time.
+function Save-CosignCache {
+  param([Parameter(Mandatory)][string]$Bin)
+  $file = Get-CosignCacheFile
+  if (-not $file) { return }
+  try {
+    $dir = Split-Path -Parent $file
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    Copy-Item -LiteralPath $Bin -Destination $file -Force -ErrorAction Stop
+    Get-ChildItem -LiteralPath (Split-Path -Parent $dir) -Directory -Filter 'cosign-*' -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -ne $dir } |
+      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+  } catch { Log "cosign bootstrap: could not keep cosign in $file ($($_.Exception.Message))" }
 }
 
 # Run cosign verify-blob with the fail-closed sentinel + stderr suppression, returning
@@ -797,6 +838,198 @@ function Assert-WindowsSubstrate {
 }
 
 # =============================================================================
+#  BEFORE ANYTHING IS DOWNLOADED: A MACHINE THAT IS ALREADY SET UP (W-35, F-54)
+# =============================================================================
+# install.sh's early bailout, for Windows. On a machine this installer set up (it has
+# a host record), before the ~180 MB cosign or anything else is fetched:
+#   - a client of another stage than this run's (TRACEBLOC_ENV) is refused by name, in
+#     the core's words (lib/assess.sh _assess_refuse_stage_mismatch);
+#   - a healthy one (tracebloc doctor exits 0) already on this release says so and
+#     stops: nothing is downloaded or reinstalled.
+# Anything it cannot read is no answer, and the install goes on as before.
+$HostDistroName = 'tracebloc'
+
+# Why this run skips the early answer, or $null: an explicit (re)install request, as
+# install.sh's _tb_bail_ok reads it.
+function Get-HostEarlySkipReason {
+  if ($env:TRACEBLOC_FORCE_REINSTALL -eq '1') { return 'TRACEBLOC_FORCE_REINSTALL=1' }
+  if ($env:TRACEBLOC_ALLOW_UNVERIFIED -eq '1') { return 'TRACEBLOC_ALLOW_UNVERIFIED=1' }
+  if ($env:TRACEBLOC_REF -or $env:TRACEBLOC_BRANCH) { return 'a pinned TRACEBLOC_REF or TRACEBLOC_BRANCH' }
+  if ($env:TRACEBLOC_UPGRADE_CLI -eq '1') { return 'TRACEBLOC_UPGRADE_CLI=1' }
+  return $null
+}
+
+# A stage as the core names it: '' and production are prod, staging is stg.
+function ConvertTo-HostStage([string]$Stage) {
+  $s = "$Stage".Trim().ToLowerInvariant()
+  switch ($s) {
+    '' { return 'prod' }
+    'production' { return 'prod' }
+    'staging' { return 'stg' }
+  }
+  return $s
+}
+# The stage as a person says it: stg is staging (lib/assess.sh _assess_stage_label).
+function Get-HostStageLabel([string]$Stage) { if ($Stage -eq 'stg') { return 'staging' } return $Stage }
+
+# The host record (install-wsl-record.ps1 writes it), parsed, or $null.
+function Read-HostRecordEarly {
+  if (-not $env:USERPROFILE) { return $null }
+  $path = Join-Path (Join-Path $env:USERPROFILE '.tracebloc') 'install-record.json'
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+  try { return (Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop) } catch { return $null }
+}
+
+# Runs FILE with ARGUMENTLIST (words with no space or quote), STDIN written to it, for at
+# most TIMEOUTSEC. Returns @{ Code; Out }: Code is $null when it did not start or finish.
+function Invoke-HostProbe {
+  param([string]$File, [string[]]$ArgumentList, [string]$Stdin, [int]$TimeoutSec = 20)
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $File
+  $psi.Arguments = ($ArgumentList -join ' ')
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.RedirectStandardInput = $true
+  $psi.CreateNoWindow = $true
+  try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return @{ Code = $null; Out = '' } }
+  try {
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    try {
+      if ($Stdin) { $p.StandardInput.Write($Stdin) }
+      $p.StandardInput.Close()
+    } catch [System.IO.IOException] { $null = $_ }
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+      try { $p.Kill() } catch { $null = $_ }
+      return @{ Code = $null; Out = '' }
+    }
+    $p.WaitForExit()
+    $null = $errTask.Result
+    return @{ Code = $p.ExitCode; Out = [string]$outTask.Result }
+  } finally { $p.Dispose() }
+}
+
+# The script Read-HostInstalledStage runs in the distro, as root: install.sh's
+# _tb_stage_matches read on k3s's own kubeconfig. It prints stage=<value> for the one
+# client release, stage-none for none, and exits non-zero when it cannot tell. The
+# values hold secrets: only the stage leaves the distro.
+$HostStageScript = @'
+K=/etc/rancher/k3s/k3s.yaml
+PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH
+[ -r "$K" ] || exit 3
+all=$(helm --kubeconfig "$K" list -A --deployed --failed --pending --uninstalling 2>/dev/null </dev/null) || exit 3
+rel_ns=$(printf '%s\n' "$all" | awk '/[[:space:]]client-[0-9]/ { n++; if (n == 1) first = $1 " " $2 } END { if (n == 1) print first; else if (n > 1) print "many" }')
+[ -n "$rel_ns" ] || { echo stage-none; exit 0; }
+[ "$rel_ns" != many ] || exit 3
+set -- $rel_ns
+v=$(helm --kubeconfig "$K" get values "$1" -n "$2" 2>/dev/null </dev/null) || exit 3
+printf '%s\n' "$v" | awk '
+  /^[^[:space:]#]/ { in_env = ($0 ~ /^env:/); next }
+  in_env && /^[[:space:]]+(TRACEBLOC_ENV|CLIENT_ENV):/ {
+    k=$1; sub(/:$/, "", k); x=$0; sub(/^[^:]*:[[:space:]]*/, "", x); gsub(/["\047[:space:]]/, "", x)
+    if (x != "") val[k] = x
+  }
+  END { print "stage=" (val["TRACEBLOC_ENV"] != "" ? val["TRACEBLOC_ENV"] : val["CLIENT_ENV"]) }'
+'@
+
+# The stage the client in the tracebloc WSL distro was installed for: 'prod' or 'stg',
+# 'none' when its cluster has no client, $null when it cannot tell. The script goes in
+# on stdin, so no word of it is quoted for wsl.exe.
+function Read-HostInstalledStage {
+  $script = ($HostStageScript -replace "`r", '') + "`n"
+  $r = Invoke-HostProbe -File 'wsl.exe' -ArgumentList @('-d', $HostDistroName, '-u', 'root', '--exec', 'sh', '-s') -Stdin $script -TimeoutSec 30
+  if ($r.Code -ne 0) { Log "Early check: the installed stage could not be read (exit $($r.Code))."; return $null }
+  $lines = @(($r.Out -replace "`0", '') -split "`r?`n")
+  if ($lines -contains 'stage-none') { return 'none' }
+  $line = @($lines | Where-Object { $_ -like 'stage=*' })
+  if ($line.Count -ne 1) { Log 'Early check: the installed stage could not be read (no stage line).'; return $null }
+  return (ConvertTo-HostStage $line[0].Substring(6))
+}
+
+# The host's tracebloc CLI, or $null.
+function Find-HostCliEarly {
+  $c = Get-Command tracebloc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($c) { return $c.Source }
+  if ($env:LOCALAPPDATA) {
+    $p = Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'tracebloc') 'tracebloc.exe'
+    if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+  }
+  return $null
+}
+
+# Does `tracebloc doctor` say this machine is healthy: exit 0 within
+# TRACEBLOC_DOCTOR_TIMEOUT seconds (20 by default)? Anything else is no.
+function Test-HostDoctorHealthy([string]$Cli) {
+  $t = 20
+  if ("$env:TRACEBLOC_DOCTOR_TIMEOUT" -match '^[0-9]+$' -and [int]$env:TRACEBLOC_DOCTOR_TIMEOUT -gt 0) { $t = [int]$env:TRACEBLOC_DOCTOR_TIMEOUT }
+  $r = Invoke-HostProbe -File $Cli -ArgumentList @('doctor') -TimeoutSec $t
+  Log "Early check: tracebloc doctor exited $($r.Code)."
+  return ($r.Code -eq 0)
+}
+
+# The CLI's version (`tracebloc version`'s second word, no leading v), or ''.
+function Get-HostCliVersionEarly([string]$Cli) {
+  $r = Invoke-HostProbe -File $Cli -ArgumentList @('version') -TimeoutSec 10
+  if ($r.Code -ne 0) { return '' }
+  $first = @($r.Out -split "`r?`n" | Where-Object { $_ })[0]
+  $w = @("$first" -split '\s+' | Where-Object { $_ })
+  if ($w.Count -ge 2) { return $w[1].TrimStart('v') }
+  return ''
+}
+
+# What this run does on a machine that may be set up already, before any download:
+#   @{ Action = 'install' }                      no early answer: the install goes on
+#   @{ Action = 'refuse'; Installed; Wanted }    a client of another stage
+#   @{ Action = 'up-to-date'; Cli; Release }     healthy, and on this installer's release
+function Get-HostEarlyAnswer {
+  param([string]$DefaultRef)
+  $go = @{ Action = 'install' }
+  $skip = Get-HostEarlySkipReason
+  if ($skip) { Log "Early check: skipped ($skip)."; return $go }
+  $rec = Read-HostRecordEarly
+  if (-not $rec) { return $go }
+  $installed = Read-HostInstalledStage
+  if (-not $installed -or $installed -eq 'none') { return $go }
+  $wanted = ConvertTo-HostStage "$env:TRACEBLOC_ENV"
+  # A stage no table knows is install-wsl.ps1's to refuse by name (Assert-HostStageKnown).
+  if ($wanted -notin @('prod', 'stg')) { return $go }
+  if ($installed -ne $wanted) { return @{ Action = 'refuse'; Installed = $installed; Wanted = $wanted } }
+  $release = "$($rec.installer_version)".TrimStart('v')
+  if (-not $release -or $release -ne "$DefaultRef".TrimStart('v')) {
+    Log "Early check: this machine runs release '$release' and this installer is ${DefaultRef}: installing."
+    return $go
+  }
+  $cli = Find-HostCliEarly
+  if (-not $cli) { return $go }
+  if (-not (Test-HostDoctorHealthy $cli)) { return $go }
+  return @{ Action = 'up-to-date'; Cli = (Get-HostCliVersionEarly $cli); Release = $release }
+}
+
+# Acts on Get-HostEarlyAnswer: a refusal stops the run; up to date says so and returns
+# $true (the run ends there); anything else returns $false and the install goes on.
+function Invoke-HostEarlyAnswer {
+  param([string]$DefaultRef)
+  $a = Get-HostEarlyAnswer -DefaultRef $DefaultRef
+  if ($a.Action -eq 'refuse') {
+    $have = Get-HostStageLabel $a.Installed
+    $want = Get-HostStageLabel $a.Wanted
+    Log "Early check: this machine runs a $have client and this run installs a $want one; refusing."
+    Stop-Setup -What "This machine is set up for $have, not $want" -Next "To keep it, run the $have install command. To install $want here instead, remove this one first, then run the $want install command again:" -Command 'tracebloc login; tracebloc delete' -Reason "This machine runs a $have client, and this command installs a $want client. tracebloc runs one secure environment per machine and never switches its stage in place. Nothing was downloaded or changed."
+  }
+  if ($a.Action -eq 'up-to-date') {
+    $cli = if ($a.Cli) { "CLI $($a.Cli), " } else { '' }
+    Ok "tracebloc is already up to date (${cli}release $($a.Release)) on this machine."
+    Write-MachineLine 'Already set up and healthy -- nothing to download or install.'
+    Write-Host ""
+    Write-Host "  Run " -NoNewline; Write-Host "tracebloc" -ForegroundColor Cyan -NoNewline; Write-Host " to manage your secure environment."
+    Write-Host "  To repair or reinstall it:  " -NoNewline; Write-Host "`$env:TRACEBLOC_FORCE_REINSTALL = '1'; $InstallCommand" -ForegroundColor Cyan
+    return $true
+  }
+  return $false
+}
+
+# =============================================================================
 #  Orchestration.
 # =============================================================================
 function Invoke-Bootstrap {
@@ -813,6 +1046,7 @@ function Invoke-Bootstrap {
   # written.
   Assert-WindowsSubstrate
   Assert-WslWindowsBuild
+  if (Invoke-HostEarlyAnswer -DefaultRef $DefaultRef) { Complete-Bootstrap -Code 0; return }
 
   $allowUnverified = ($env:TRACEBLOC_ALLOW_UNVERIFIED -eq "1")
   # The release pin is TRACEBLOC_REF alone and the branch override TRACEBLOC_BRANCH

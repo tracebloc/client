@@ -28,9 +28,17 @@
 # The CLI release whose installer this runs, and that installer's sha256: a download
 # with other bytes is not run. Stamped from scripts/spec/facts.env (CLI_VERSION,
 # CLI_INSTALL_SH_SHA256) by tooling/check-facts.sh --write; this file is in the signed manifest.
-TB_CLI_PIN_VERSION="v0.14.31"
-TB_CLI_INSTALL_SH_SHA256="dd12f0d54869df297414c08465dd3560aaa744a5780fd75755ddba5f3fedc4f6"
+TB_CLI_PIN_VERSION="v0.14.113"
+TB_CLI_INSTALL_SH_SHA256="12d80a7fe7fe606727fbbd37eeeea1a97b20864aeb107fc32bf7445195c06d2f"
 TRACEBLOC_CLI_INSTALL_URL="https://github.com/tracebloc/cli/releases/download/${TB_CLI_PIN_VERSION}/install.sh"
+
+# _tb_cli_cosign_pin -- in the CLI installer's subshell, ask it for the cosign build the
+# chart check pins (chart-source.sh's TB_COSIGN_VERSION), so it reuses the TRACEBLOC_COSIGN
+# handed down instead of rejecting it and downloading another build. The operator's own wins.
+_tb_cli_cosign_pin() {
+  local v="${TRACEBLOC_COSIGN_VERSION:-${TB_COSIGN_VERSION:-}}"
+  [[ -z "$v" ]] || export TRACEBLOC_COSIGN_VERSION="$v"
+}
 
 # Where the CLI's own installer drops the binary when /usr/local/bin isn't
 # writable (see cli's install.sh) — the dir we tell the user to put on PATH.
@@ -342,13 +350,14 @@ install_tracebloc_cli() {
   # user's every shell, and under 077 it would land 0700.
   # It inherits TRACEBLOC_COSIGN, the pinned cosign the shim or install.sh already
   # checked, and reuses it on the same checksum check instead of downloading it
-  # again (cli install.sh ensure_cosign): keep it in the environment.
+  # again (cli install.sh ensure_cosign): keep it in the environment, with the version
+  # that checksum is of (_tb_cli_cosign_pin).
   # The installer resolves its release over the network, so one GitHub 5xx fails the whole
   # run: it is retried like the download, TRACEBLOC_CLI_DL_ATTEMPTS tries, doubling pause.
   local _run_try=1 _run_max="${TRACEBLOC_CLI_DL_ATTEMPTS:-3}" _run_delay="${TRACEBLOC_CLI_DL_DELAY_S:-2}"
   while true; do
     _cli_rc=0
-    ( umask 022; sh "$installer" ) >> "${_cli_out:-${LOG_FILE:-/dev/null}}" 2>&1 &
+    ( umask 022; _tb_cli_cosign_pin; sh "$installer" ) >> "${_cli_out:-${LOG_FILE:-/dev/null}}" 2>&1 &
     # Set and unset, not a prefix assignment: a prefix on a function can outlive the call.
     _TB_SPIN_QUIET=1
     spin "$!" "Installing the tracebloc CLI..." || _cli_rc=$?

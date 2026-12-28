@@ -154,7 +154,20 @@ step_header()    {
     echo -e "  ${TB_HEADING}$2${RESET}"; echo ""
   else
     echo -e "  ${TB_HEADING}[${n}/${total}] $2${RESET}"; echo ""
+    _tb_step_progress_write "$n" "$total"
   fi
+}
+
+# TB_STEP_PROGRESS_FILE -- in the Windows installer's log folder (TRACEBLOC_LOG_DIR, the
+# host's ~\.tracebloc), the step on screen, "N TOTAL": `tracebloc doctor` names it while
+# the install-in-progress marker beside it says the install is running. The Windows
+# installer removes both when the install ends.
+TB_STEP_PROGRESS_FILE="install-step"
+_tb_step_progress_write() {
+  [[ -n "${TRACEBLOC_LOG_DIR:-}" ]] || return 0
+  declare -F tb_wsl_phase >/dev/null 2>&1 || return 0
+  [[ -n "$(tb_wsl_phase 2>/dev/null)" ]] || return 0
+  { printf '%s %s\n' "$1" "$2" >"${TRACEBLOC_LOG_DIR}/${TB_STEP_PROGRESS_FILE}"; } 2>/dev/null || true
 }
 
 # _tb_step_rechecked LETTER -- step LETTER is one the Windows installer's cluster run

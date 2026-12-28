@@ -52,6 +52,9 @@
 $HostRecordRelPath = '.tracebloc\install-record.json'
 # The install-in-progress marker, in the same folder as the record.
 $InstallMarkerRelPath = '.tracebloc\install-in-progress.json'
+# The step the core has reached ("N TOTAL"), written beside the marker by output.sh's
+# _tb_step_progress_write for tb doctor; it goes when the marker does.
+$InstallStepFileName = 'install-step'
 $CoreRecordPath = '/root/.tracebloc/install-record.json'
 # The top-level fields the host record takes from the core's. The rest are the
 # host's own (user, updated_at, artefacts) or have no meaning on the host.
@@ -494,6 +497,7 @@ function Write-InstallInProgressMarker {
     if ($State -eq 'failed') { $m['failed_step'] = $FailedStep }
     $dir = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if ($State -eq 'running') { Remove-InstallStepFile }
     $tmp = Join-Path $dir ('.install-in-progress.' + [guid]::NewGuid().ToString('N'))
     try {
       [IO.File]::WriteAllText($tmp, ($m | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
@@ -508,11 +512,19 @@ function Write-InstallInProgressMarker {
   }
 }
 
-# Removes the marker once the install finished. Never fatal.
+# Removes the marker, and the step beside it, once the install finished. Never fatal.
 function Clear-InstallInProgressMarker {
   $path = Get-InstallMarkerPath
   try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } }
   catch { Log "Install marker: could not remove $path ($($_.Exception.Message))." }
+  Remove-InstallStepFile
+}
+
+# Removes the core's step file, so a new run never shows the last run's step. Never fatal.
+function Remove-InstallStepFile {
+  $step = Join-Path (Split-Path -Parent (Get-InstallMarkerPath)) $InstallStepFileName
+  try { if (Test-Path -LiteralPath $step) { Remove-Item -LiteralPath $step -Force -ErrorAction Stop } }
+  catch { Log "Install marker: could not remove $step ($($_.Exception.Message))." }
 }
 
 # =============================================================================
