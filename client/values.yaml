@@ -3495,6 +3495,21 @@ egressGate:
   # Service Bus queue. On by default; false sends them to the queue, which a
   # platform that refuses queue reports will not accept.
   experimentReportsHttp: true
+  # Whether the gate holds a training's uploads and per-epoch reports to the
+  # cycle the training was started for, and refuses one that names another.
+  # Off by default.
+  bindCycle: false
+  # Whether the gate caps each model-weights upload at the size the upload's own
+  # parameter manifest declares, and holds every upload of a training to the
+  # model its first upload named. A PyTorch training then needs the manifest on
+  # every upload. Off by default.
+  manifestCap: false
+  # Whether, on patient data, the gate holds the score names a training reports
+  # to the training engine's list of them, and its class names to the classes
+  # of the datasets it trains on. A training whose datasets recorded no classes
+  # is held to short lowercase names instead. Sets both the gate and
+  # jobs-manager, which signs a training's classes into its token. Off by default.
+  names: false
   record:
     # The `record` container serves the record read-only, to the owner, through
     # the Kubernetes API's service proxy. Idle unless the owner reads it, so it

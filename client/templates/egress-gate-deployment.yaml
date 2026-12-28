@@ -195,6 +195,12 @@ spec:
               value: {{ ternary "1" "0" ((default dict .Values.egressGate).flopsHttp | default false) | quote }}
             - name: TRACEBLOC_EGRESS_GATE_EXPERIMENT_REPORTS_HTTP
               value: {{ ternary "1" "0" (ternary (index (default dict .Values.egressGate) "experimentReportsHttp") true (hasKey (default dict .Values.egressGate) "experimentReportsHttp")) | quote }}
+            - name: TRACEBLOC_EGRESS_GATE_BIND_CYCLE
+              value: {{ ternary "1" "0" ((default dict .Values.egressGate).bindCycle | default false) | quote }}
+            - name: TRACEBLOC_EGRESS_GATE_MANIFEST_CAP
+              value: {{ ternary "1" "0" ((default dict .Values.egressGate).manifestCap | default false) | quote }}
+            - name: TRACEBLOC_EGRESS_GATE_NAMES
+              value: {{ include "tracebloc.egressGateNames" . | quote }}
             {{- /* The pod watcher's usage records ride the gate only when the same switch that turns
                  the watcher on (tracebloc.reportUsage) is on; the gate refuses the route otherwise. */}}
             - name: TRACEBLOC_EGRESS_GATE_USAGE_RECORDS

@@ -757,6 +757,10 @@ spec:
         # queue credentials. Both names are kept out of the env passthrough below.
         - name: TRACEBLOC_REQUIRE_REQUESTS_PROXY
           value: "true"
+        # jobs-manager signs a training's classes into its token only when the
+        # gate holds names to them: one value, read by both.
+        - name: TRACEBLOC_EGRESS_GATE_NAMES
+          value: {{ include "tracebloc.egressGateNames" . | quote }}
         {{- if and (default dict .Values.egressProxy).enabled (default dict .Values.egressProxy).routeWorkloads }}
         # When routing is enabled, jobs-manager injects
         # HTTPS_PROXY=<gateway> into training pods (and suppresses raw HTTP_PROXY_HOST).

@@ -2625,6 +2625,18 @@
           "type": "boolean",
           "description": "TRACEBLOC_EGRESS_GATE_EXPERIMENT_REPORTS_HTTP: whether the gate sends a training's status, cycle, epoch and inference reports to the tracebloc API over HTTPS, under this client's login, instead of the Service Bus queue. true, the default: they go to the API. false: they go to the queue, which a platform that refuses queue reports will not accept."
         },
+        "bindCycle": {
+          "type": "boolean",
+          "description": "TRACEBLOC_EGRESS_GATE_BIND_CYCLE: whether the gate holds a training's uploads and per-epoch reports to the cycle the training was started for, and refuses one that names another. false, the default: a message's cycle is not checked against the training's."
+        },
+        "manifestCap": {
+          "type": "boolean",
+          "description": "TRACEBLOC_EGRESS_GATE_MANIFEST_CAP: whether the gate caps each model-weights upload at the size the upload's own parameter manifest declares, and holds every upload of a training to the model its first upload named. A PyTorch training then needs the manifest on every upload. false, the default: an upload is held only to the declaration's size limit."
+        },
+        "names": {
+          "type": "boolean",
+          "description": "TRACEBLOC_EGRESS_GATE_NAMES: whether, on patient data, the gate holds the score names a training reports to the training engine's list of them, and its class names to the classes of the datasets it trains on; a training whose datasets recorded no classes is held to short lowercase names instead. Set on the gate and on jobs-manager, which signs a training's classes into its token. false, the default: names are held only to the declaration's length and count limits."
+        },
         "record": {
           "type": "object",
           "properties": {

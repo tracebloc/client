@@ -882,6 +882,12 @@ tracebloc-resource-monitor-scc-{{ include "tracebloc.fullname" . }}
 http://egress-gate.{{ .Release.Namespace }}.svc:8888
 {{- end }}
 
+{{- /* TRACEBLOC_EGRESS_GATE_NAMES for the gate and jobs-manager alike, so the two never disagree.
+     A --reuse-values replay with no egressGate keys stored renders "0". */}}
+{{- define "tracebloc.egressGateNames" -}}
+{{- ternary "1" "0" ((default dict .Values.egressGate).names | default false) -}}
+{{- end -}}
+
 {{/*
   The egress gate's sender map, TRACEBLOC_EGRESS_GATE_SENDERS:
   "<namespace>/<service account>" of each chart workload that sends through the
