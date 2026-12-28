@@ -4,6 +4,33 @@ entries:
   - annotations:
       category: Machine Learning
     apiVersion: v2
+    appVersion: 1.18.111
+    created: "2026-12-28T11:24:50Z"
+    description: A unified Helm chart for tracebloc on AKS, EKS, bare-metal, and OpenShift
+    digest: a06cc43f326d2312d96620f4f62e589de9e7a4ec19633799836f9b1b54699836
+    home: https://github.com/tracebloc/client
+    keywords:
+    - tracebloc
+    - kubernetes
+    - machine-learning
+    - aks
+    - eks
+    - openshift
+    - bare-metal
+    kubeVersion: '>=1.32.0-0'
+    maintainers:
+    - name: Tracebloc Team
+      url: https://tracebloc.com
+    name: client
+    sources:
+    - https://github.com/tracebloc/client
+    type: application
+    urls:
+    - https://github.com/tracebloc/client/releases/download/v1.18.111/client-1.18.111.tgz
+    version: 1.18.111
+  - annotations:
+      category: Machine Learning
+    apiVersion: v2
     appVersion: 1.18.110
     created: "2026-12-28T08:29:02Z"
     description: A unified Helm chart for tracebloc on AKS, EKS, bare-metal, and OpenShift
@@ -8705,4 +8732,4 @@ entries:
     urls:
     - https://github.com/tracebloc/client/releases/download/v1.9.123/ingestor-0.2.0.tgz
     version: 0.2.0
-generated: "2026-12-28T08:41:37.158854821Z"
+generated: "2026-12-28T11:40:08.660273446Z"
