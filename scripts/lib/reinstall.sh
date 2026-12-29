@@ -256,7 +256,7 @@ _reinstall_unread_as() {
 refuse_k3d_machine() {
   local rc=0
   declare -F _native_k3s_refuse_host >/dev/null 2>&1 \
-    || error "This installer build can't check whether native k3s can run here (stale bootstrap). Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"
+    || error "This installer build can't check whether native k3s can run here (stale bootstrap). Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"
   # Every exit below is a refusal, so install_cleanup prints no "try again" footer.
   # shellcheck disable=SC2034  # consumed cross-file by install_cleanup (errors.sh)
   TB_EXIT_REFUSED=1

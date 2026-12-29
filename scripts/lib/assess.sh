@@ -344,7 +344,7 @@ _assess_stage_mismatch() {
 _assess_refuse_stage_mismatch() {
   if [[ "${INSTALL_STATE_REASON:-}" == stage-unread ]]; then
     log "assess: a tracebloc client is installed here but its stage could not be read; refusing."
-    error_said "Couldn't read which stage the client installed on this machine belongs to" \
+    error_said "Couldn't read the secure environment on this machine" \
       "tracebloc won't install over a client it can't compare with this command. Usually the cluster API is briefly unreachable: check it and run the command again."
     return 0
   fi

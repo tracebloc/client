@@ -535,7 +535,7 @@ _reconcile_adopted_client() {
   # was skipped (an API that did not answer) must not let this upgrade switch the stage. An
   # unreadable stage refuses too (assess.sh's stage-unread); no reader is a refusal.
   declare -F _assess_stage_mismatch >/dev/null 2>&1 \
-    || error "Refusing to reconcile: the stage of the secure environment already here cannot be compared with this command."
+    || error "Refusing to reconcile: this installer build can't check the secure environment already here (stale bootstrap). Run the installer again."
   if _assess_stage_mismatch "$_ns" "$_rel"; then _assess_refuse_stage_mismatch; fi
   info "This machine already runs a secure environment — reconciling '${_rel}' (namespace '${_ns}') in place."
 

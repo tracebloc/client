@@ -542,7 +542,7 @@ refuse_sudo_wrapped_install() {
   # test suite can't shadow it — id() can be mocked.
   [[ "$(id -u 2>/dev/null)" == "0" ]] || return 0
   [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] || return 0
-  error "Don't run the installer with sudo. It elevates each privileged step itself, and running the whole thing as root would root-own ${SUDO_USER}'s ~/.tracebloc + ~/.kube. Re-run WITHOUT sudo as '${SUDO_USER}'. Admin setting up for someone else? Name the RESEARCHER (not yourself), and prepare-host sets k3s up for them:  export TRACEBLOC_PREPARE_USER=<researcher-username>  &&  curl -fsSL https://tracebloc.io/i.sh | bash -s -- prepare-host"
+  error "Don't run the installer with sudo. It elevates each privileged step itself, and running the whole thing as root would root-own ${SUDO_USER}'s ~/.tracebloc + ~/.kube. Re-run WITHOUT sudo as '${SUDO_USER}'. Admin setting up for someone else? Name the RESEARCHER (not yourself), and prepare-host sets k3s up for them:  export TRACEBLOC_PREPARE_USER=<researcher-username>  &&  bash <(curl -fsSL https://tracebloc.io/i.sh) prepare-host"
 }
 
 # _prepare_host_named_user -- set TB_PREPARE_TARGET to the user prepare-host is run
@@ -613,7 +613,7 @@ _prepare_host_print() {
 }
 
 # run_prepare_host — the standalone, admin-run step. An
-# administrator runs this ONCE (`curl … | bash -s -- prepare-host`, or
+# administrator runs this ONCE (`bash <(curl …) prepare-host`, or
 # `tracebloc prepare-host`) to set native k3s up FOR the researcher named in
 # TRACEBLOC_PREPARE_USER, who then installs with no administrator rights (k3s.sh,
 # _native_k3s_prepare_host). It never mints a credential or installs

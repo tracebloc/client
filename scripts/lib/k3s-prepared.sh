@@ -89,7 +89,7 @@ _native_k3s_prepared_reason() {
 _native_k3s_prepare_host_cmd() {
   local me
   me="$(id -un 2>/dev/null)" || me=""
-  printf 'curl -fsSL https://tracebloc.io/i.sh | TRACEBLOC_PREPARE_USER=%s bash -s -- prepare-host' "${me:-<your-username>}"
+  printf 'TRACEBLOC_PREPARE_USER=%s bash <(curl -fsSL https://tracebloc.io/i.sh) prepare-host' "${me:-<your-username>}"
 }
 
 # _native_k3s_prepare_host_remedy [KEY] -- the way forward for a user who cannot
@@ -99,7 +99,7 @@ _native_k3s_prepare_host_remedy() {
   local me
   me="$(id -un 2>/dev/null)" || me=""
   [[ -z "${1:-}" ]] || printf 'An administrator prepared this machine for you, but %s. ' "$(_native_k3s_prepared_reason "$1" why)"
-  printf 'An administrator can prepare this machine for you once: export TRACEBLOC_SUBSTRATE=k3s TRACEBLOC_PREPARE_USER=%s && curl -fsSL https://tracebloc.io/i.sh | bash -s -- prepare-host -- then re-run this installer, with no sudo.' "${me:-<your-username>}"
+  printf 'An administrator can prepare this machine for you once: export TRACEBLOC_SUBSTRATE=k3s TRACEBLOC_PREPARE_USER=%s && bash <(curl -fsSL https://tracebloc.io/i.sh) prepare-host -- then re-run this installer, with no sudo.' "${me:-<your-username>}"
 }
 
 # _native_k3s_adopt_tools -- step b at Tier 0 on a host prepared for this user. k3s,
@@ -292,7 +292,7 @@ _native_k3s_prepare_host() {
   # runs before step a writes anything.
   preflight_sudo "set up k3s for ${user}"
   declare -F refuse_k3d_for_user >/dev/null 2>&1 \
-    || error "This installer build can't check whether ${user} runs tracebloc on k3d (stale bootstrap), and native k3s is never set up beside it. Re-run: curl -fsSL https://tracebloc.io/i.sh | bash -s -- prepare-host"
+    || error "This installer build can't check whether ${user} runs tracebloc on k3d (stale bootstrap), and native k3s is never set up beside it. Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh) prepare-host"
   refuse_k3d_for_user "$user" "$home"
   _native_k3s_host_prereqs "set up k3s for ${user}"
   _native_k3s_prepared_group "$user"
@@ -322,6 +322,33 @@ _native_k3s_prepare_host() {
   success "Host prepared: k3s is running, and ${user} can install tracebloc with no administrator rights."
   if _gpu_wired; then info "The NVIDIA GPU is set up for k3s; ${user}'s install counts the GPUs."; fi
   info "After a fresh login (so the ${TB_K3S_PREPARED_GROUP} group applies), ${user} runs:"
-  echo "    curl -fsSL https://tracebloc.io/i.sh | bash"
+  echo "    bash <(curl -fsSL https://tracebloc.io/i.sh)"
   return 0
+}
+
+# _native_k3s_with_rights WHY ASK -- run ASK (preflight_sudo, or step b's prereqs around
+# it) with what a person who gets no administrator rights is told to do, sudo or none
+# (tb_fail_firm): prepare-host, or WHY's own way forward on a host prepared for them.
+_native_k3s_with_rights() {
+  local why="$1" next cmd
+  if [[ -n "$why" ]]; then
+    next="$(_native_k3s_prepared_reason "$why" next)"; cmd="$(_native_k3s_prepared_reason "$why" cmd)"
+    if [[ -n "$cmd" ]]; then tb_fail_next "$next" "$cmd"; else tb_fail_next "$next"; fi
+  else
+    tb_fail_next "Ask an administrator to run this once, then run the installer again:" "$(_native_k3s_prepare_host_cmd)"
+  fi
+  tb_fail_firm
+  "$2" "install system tools" "Re-run as a user allowed to sudo, or as root. $(_native_k3s_prepare_host_remedy "$why")"
+  tb_fail_clear
+}
+
+# native_k3s_ask_rights -- step a's last check: the administrator rights step b needs, so
+# a user who has none is told before anything is installed. Nothing to ask of root, of a
+# host prepared for this user, or on a Mac.
+native_k3s_ask_rights() {
+  local why=""
+  [[ "${OS:-}" == Linux && "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == k3s ]] || return 0
+  [[ "$(id -u 2>/dev/null)" != 0 ]] || return 0
+  if why="$(_native_k3s_prepared_for_me)"; then return 0; fi
+  _native_k3s_with_rights "$why" preflight_sudo
 }

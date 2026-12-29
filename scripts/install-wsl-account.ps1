@@ -425,6 +425,9 @@ function Get-MachineLabels {
 # wedge. No other host-CLI call here has a bound to share.
 $HostCliProbeTimeoutSec = 60
 
+# How long the create may take: it writes to the account, so it is stopped only once hung.
+$HostCliCreateTimeoutSec = 300
+
 # What the CLI wrote to stderr, as one line to say: its lines joined, without
 # colour codes or control characters.
 function Format-HostCliStderr {
@@ -670,6 +673,71 @@ function Invoke-HostCliNoInput {
   return $run.ExitCode
 }
 
+# Why `client create` failed, in one word, from what it said: provision.sh's
+# _create_failure_why, the same table in the same order (a Pester case holds them equal).
+$CreateFailureWhys = [ordered]@{
+  'location' = 'location.*not a valid choice'
+  'owner'    = 'only the owner of this secure environment'
+  'denied'   = 'CLIENT_WRITE|don''t have permission'
+  'in-use'   = 'cluster_in_use'
+  'conflict' = 'cluster_conflict|already registered to another tracebloc account'
+  'old-cli'  = 'CLI is too old|HTTP 426'
+  'login'    = 'HTTP 401|not (logged|signed) in|(login|session|token) (has |is )?expired'
+  'busy'     = 'HTTP (429|5[0-9][0-9])'
+  'network'  = 'connection refused|connection reset|timed? ?out|deadline exceeded|no such host|network is unreachable|x509'
+}
+function Get-CreateFailureWhy {
+  param([string]$Text)
+  foreach ($k in $CreateFailureWhys.Keys) { if ($Text -match $CreateFailureWhys[$k]) { return $k } }
+  return 'other'
+}
+
+# Ends the run on a create that failed: a plain sentence and a next step, the words of
+# provision.sh's _create_failure_said. RUN is Invoke-HostCliProbe's; what the CLI said is
+# in the reason, which the log and a machine read.
+function Stop-CreateFailure {
+  param($Run)
+  $lines = @($Run.Lines) + @($Run.ErrorText) | Where-Object { $_ }
+  $text = $lines -join "`n"
+  $why = Get-CreateFailureWhy $text
+  $code = "exited $($Run.ExitCode)"
+  if ($Run.TimedOut) { $code = "did not answer within $($Run.TimeoutSec) s"; if ($why -eq 'other') { $why = 'network' } }
+  $who = ''; $on = $false
+  foreach ($l in $Run.Lines) {
+    if ($l -match '^  Ask (one of these owners|its owner)') { $on = $true }
+    elseif ($on -and $l -match '^    (.+@.+)$') { $who += "`n  " + ($Matches[1] -replace ':\s+', ': ') }
+    else { $on = $false }
+  }
+  $what = "Couldn't register this machine"
+  $next = "Run the installer again. If it stops here again, send the log below`nto support@tracebloc.io:"
+  $cmd = $InstallCommand
+  switch ($why) {
+    'location' { $what = "tracebloc doesn't know this machine's location"
+                 $next = "Set TRACEBLOC_CLIENT_LOCATION to a code such as DE, FR, US or GB,`nthen run the installer again:" }
+    'owner'    { $what = 'This secure environment belongs to someone else'
+                 $next = "Ask its owner to run the installer on this machine, or to delete it:$who"; $cmd = '' }
+    'denied'   { $what = "Your account can't add a secure environment"
+                 $next = 'Ask an owner or admin of your organisation for access, then run the installer again:'
+                 if ($who) { $next = "Ask one of these people for access, then run the installer again:$who" } }
+    'in-use'   { $what = 'Another of your secure environments already runs on this machine'
+                 $next = 'Delete it first, then run the installer again:'; $cmd = 'tracebloc delete' }
+    'conflict' { $what = "This machine's secure environment is in another account"
+                 $mail = ''
+                 if ($text -match 'another tracebloc account (\([^ ()]+@[^ ()]+\))') { $mail = " $($Matches[1])" }
+                 $next = "Ask its owner$mail to delete it, or log in with that account,`nthen run the installer again:" }
+    'old-cli'  { $what = 'This tracebloc CLI is too old to register this machine'
+                 $next = 'Update it in a new PowerShell window, then run the installer again:'; $cmd = "irm $TRACEBLOC_CLI_INSTALL_URL | iex" }
+    'login'    { $what = 'Your login is no longer valid'
+                 $next = 'Run the installer again to log in:' }
+    'busy'     { $what = "tracebloc couldn't register this machine right now"
+                 $next = 'Wait a few minutes, then run the installer again:' }
+    'network'  { $what = "Couldn't reach tracebloc to register this machine"
+                 $next = "Check this machine's connection and proxy, then run the installer again:" }
+  }
+  $said = ''; if ($text) { $said = ": $(Format-HostCliStderr $text)" }
+  Stop-Setup -What $what -Next $next -Command $cmd -Reason "The tracebloc CLI could not register this machine (client create $code)$said"
+}
+
 # The account steps on the host CLI, provision.sh's: sign in (the device flow), ask
 # `client create --plan` what it would do, then mint into a folder only this user
 # can read. Another account's client running here, or an answer that can't tell,
@@ -681,7 +749,8 @@ function Invoke-HostCliNoInput {
 # --credential-file` wrote. The folder is deleted before this returns, whatever
 # happened. CLI is the tracebloc CLI's path.
 #
-# The login and the create are piped to Out-Host (Invoke-HostCliShown). What a
+# The login is piped to Out-Host (Invoke-HostCliShown), and the create is captured and
+# shown once it worked: a failure's own words are the log's (Stop-CreateFailure). What a
 # command run here writes to stdout is this function's output, and the caller keeps
 # that as the credential: so the login's URL and code never reached the screen (the
 # user waited ten minutes for a code they were not shown), and a CLI line would sit
@@ -696,11 +765,15 @@ function Get-HostClientCredential {
     # its session is the backend the create mints on, and the CLI reads stage names
     # the core is not handed. Put back as found.
     $stageWas = [Environment]::GetEnvironmentVariable('TRACEBLOC_ENV')
+    # As provision.sh's login: the CLI's sign-in text for an install, not a standalone one.
+    $installerWas = [Environment]::GetEnvironmentVariable('TRACEBLOC_INSTALLER')
     if (-not $stageWas) { Set-ProcessEnv -Name 'TRACEBLOC_ENV' -Value 'prod' }
+    Set-ProcessEnv -Name 'TRACEBLOC_INSTALLER' -Value '1'
     try {
       Invoke-HostCliShown -Cli $Cli -ArgumentList @('login')
     } finally {
       Set-ProcessEnv -Name 'TRACEBLOC_ENV' -Value $stageWas
+      Set-ProcessEnv -Name 'TRACEBLOC_INSTALLER' -Value $installerWas
     }
     if ($LASTEXITCODE -ne 0) {
       Stop-Setup -What "Signing in didn't finish" -Next 'Run the installer again to sign in:' -Reason "Signing in with the tracebloc CLI did not finish (it exited $LASTEXITCODE), so this machine was not registered. Run this installer again to sign in."
@@ -773,12 +846,16 @@ function Get-HostClientCredential {
       Set-ProcessEnv -Name $k -Value $v
     }
     try {
-      Invoke-HostCliShown -Cli $Cli -ArgumentList $create
+      $made = Invoke-HostCliProbe -Cli $Cli -ArgumentList $create -TimeoutSec $HostCliCreateTimeoutSec
     } finally {
       foreach ($k in @($savedFacts.Keys)) { Set-ProcessEnv -Name $k -Value $savedFacts[$k] }
     }
-    if ($LASTEXITCODE -ne 0) {
-      Stop-Setup -What "Couldn't register this machine" -Reason "The tracebloc CLI could not register this machine (client create exited $LASTEXITCODE). Its own message is above."
+    if ($made.TimedOut -or $made.ExitCode -ne 0) { Stop-CreateFailure -Run $made }
+    $made.Lines | Out-Host
+    # What the summary calls it: as the create says it, else as the plan did.
+    $script:HostEnvironmentName = ConvertTo-SanitizedInput -Value "$($plan.Name)"
+    if (($made.Lines -join "`n") -match 'secure environment "((?:[^"\\]|\\.)+)" \(namespace ') {
+      $script:HostEnvironmentName = ConvertTo-SanitizedInput -Value ($Matches[1] -replace '\\(["\\])', '$1')
     }
     if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
       Stop-Setup -What "Couldn't register this machine" -Reason "The tracebloc CLI reported this machine registered but wrote no credential, so the secure environment cannot be installed. Run this installer again."

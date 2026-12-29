@@ -117,7 +117,7 @@ if ($commonPs1 -and (Test-Path -LiteralPath $commonPs1 -PathType Leaf)) {
     $script:CommonStop = "TRACEBLOC_SOURCE_REPO='$commonRepo' or the ref '$commonRef' is not valid, so nothing was changed."
   } else { $script:CommonUrl = "https://raw.githubusercontent.com/$commonRepo/$commonRef/scripts/install-base.ps1" }
 } else {
-  $script:CommonStop = "This installer wasn't stamped with a pinned release tag, so it can't verify what it fetches. Install from a release URL (irm https://github.com/tracebloc/client/releases/latest/download/install.ps1 | iex), or for local development only set `$env:TRACEBLOC_ALLOW_UNVERIFIED = '1'`."
+  $script:CommonStop = "This installer wasn't stamped with a pinned release tag, so it can't verify what it fetches. Install the published release (irm https://tracebloc.io/i.ps1 | iex), or for local development only set `$env:TRACEBLOC_ALLOW_UNVERIFIED = '1'`."
 }
 # <<< install-base.ps1 <<<
 
@@ -186,7 +186,7 @@ function Resolve-InstallRef {
       $ref = "main"
       $usingBranch = $true
     } else {
-      throw "This installer wasn't stamped with a pinned release tag, so it can't verify what it fetches. Install from a release URL (irm https://github.com/tracebloc/client/releases/latest/download/install.ps1 | iex), or for local development only set `$env:TRACEBLOC_ALLOW_UNVERIFIED = '1'`."
+      throw "This installer wasn't stamped with a pinned release tag, so it can't verify what it fetches. Install the published release (irm https://tracebloc.io/i.ps1 | iex), or for local development only set `$env:TRACEBLOC_ALLOW_UNVERIFIED = '1'`."
     }
   }
 
@@ -1042,8 +1042,7 @@ function Invoke-Bootstrap {
   if ($BootstrapArgs -and $BootstrapArgs.Count -gt 0) {
     Stop-Setup -What "The installer takes no arguments, and it was given: $($BootstrapArgs -join ' ')" -Next 'Run it again without them:' -Reason "This installer takes no arguments, and it was given: $($BootstrapArgs -join ' '). Nothing was changed. Run it again without them."
   }
-  # The runtime asked for, and the Windows floor, before anything is fetched or
-  # written.
+  # The runtime asked for, and the Windows floor, before anything is fetched.
   Assert-WindowsSubstrate
   Assert-WslWindowsBuild
   if (Invoke-HostEarlyAnswer -DefaultRef $DefaultRef) { Complete-Bootstrap -Code 0; return }
@@ -1096,6 +1095,7 @@ function Invoke-Bootstrap {
   # under `irm | iex` this is the user's own session, so the finally puts it back.
   $prevCosign = [Environment]::GetEnvironmentVariable('TRACEBLOC_COSIGN', 'Process')
   $prevLog = [Environment]::GetEnvironmentVariable('TRACEBLOC_HOST_LOG', 'Process')
+  $prevRef = [Environment]::GetEnvironmentVariable('TRACEBLOC_INSTALL_REF', 'Process')
   $script:SignatureOk = $false
   try {
     New-HostLog
@@ -1173,12 +1173,12 @@ function Invoke-Bootstrap {
     & powershell.exe -ExecutionPolicy Bypass -File $wsl -CoreDir $tmpDir
     $childExit = $LASTEXITCODE
   } finally {
-    # Before the hold, not after it: Complete-Bootstrap waits up
-    # to a minute for a key, and a window closed in that minute ends this process
-    # without running a `finally` still waiting below it.
+    # Before the hold, not after it: a window closed while Complete-Bootstrap waits for
+    # a key ends this process without running a `finally` still waiting below it.
     Remove-InstallerTemp -Path $tmpDir | Out-Null
     $env:TRACEBLOC_COSIGN = $prevCosign   # $null removes it again
     $env:TRACEBLOC_HOST_LOG = $prevLog
+    $env:TRACEBLOC_INSTALL_REF = $prevRef
   }
   Complete-Bootstrap -Code $childExit
 }
@@ -1206,57 +1206,60 @@ function Remove-InstallerTemp {
 # =============================================================================
 #  EXITING WITHOUT TAKING THE USER'S WINDOW WITH IT
 # =============================================================================
-# The installer always shows a clean "what happened" instead of
-# vanishing. Its CHILD process does that with `exit`, which is harmless
-# there. THIS file is the other half: the documented entry point is
-# `irm ... | iex`, so this script runs
-# INSIDE the user's own console. A top-level `exit` there ends THEIR session --
-# the window closes and takes the outcome with it.
-#
-# And it is not only the failure paths. `exit $LASTEXITCODE` after the child
-# returns fires on EVERY run, so a perfectly successful install also slammed the
-# window shut over its own summary. Reported from a real Windows machine: "it
-# just closed the PowerShell".
-#
-# The exit CODE must still propagate untouched -- the e2e harness reads it to
-# tell install-wsl.ps1's declared `exit 2` restart handoff from a real failure --
-# so this does not swap `exit` for `return`, which would silently turn every
-# code into 0 for `powershell.exe -Command` callers. It holds the window open
-# just long enough to be read, then exits exactly as before.
-#
-# Can we prompt? Same predicate install-wsl.ps1 uses, deliberately: false under
-# CI, a service, or piped/redirected stdin -- every context where a hold would
-# be a hang and where no human is losing a window anyway. Note this predicate is
-# a best-effort filter, NOT a guarantee: an interactive Windows desktop session
-# satisfies both conjuncts, so the e2e journey may well take the HOLD path. That
-# is safe because the hold is bounded (60s/run) and the exit code is unchanged --
-# the correctness of this function must not, and does not, rest on the predicate.
-# Test-BootstrapCanPrompt, the predicate, is in install-base.ps1.
+# `irm ... | iex` runs this file in the person's own session, where `exit` closes their
+# window over the outcome; tracebloc.io/i.ps1 runs it as a child (-File), where only the
+# exit code reaches the caller. e2e reads that code (2 is the restart handoff).
 
-# BOUNDED, because an unbounded hold is the bug we spent this whole ticket
-# removing. 60s is long enough to read a summary or an error and short enough
-# that a forgotten window closes itself. A host that cannot report keystrokes
-# (ISE, a redirected console) throws on KeyAvailable -- caught, and treated as
-# "nothing is waiting to be read".
+# What this process was started with, and who is there to read it.
+function Get-BootstrapConsole {
+  $redirected = $true
+  try { $redirected = [Console]::IsOutputRedirected } catch { $null = $_ }
+  return @{ Args = @([Environment]::GetCommandLineArgs()); Redirected = $redirected; Ci = [bool]$env:CI }
+}
+
+# Does the shell go on after this script? Yes at a prompt someone opened; no when it was
+# started to run one thing (-File, -Command, any option not known to leave a prompt).
+function Test-ShellOutlivesScript {
+  param([string[]]$ShellArgs)
+  if (@($ShellArgs) -match '^[-/]noe') { return $true }
+  for ($i = 1; $i -lt @($ShellArgs).Count; $i++) {
+    if ($ShellArgs[$i] -match '^[-/](nol[a-z]*|nop[a-z]*|sta|mta|l|login)$') { continue }
+    if ($ShellArgs[$i] -match '^[-/](ex[a-z]*|ep|w|wi[a-z]*|wd|wo[a-z]*|v[a-z]*)$') { $i++; continue }
+    return $false
+  }
+  return $true
+}
+
+# How a run ends: 'exit' at once with nobody there; 'hold' a success for up to a minute;
+# a failure stays until it is read, back at the person's own prompt ('return') or, in a
+# window that ends with this script, until a key is pressed ('wait').
+function Get-BootstrapEnding {
+  param([int]$Code, [bool]$CanPrompt, [hashtable]$Console)
+  if (-not $CanPrompt) { return 'exit' }
+  if ($Code -eq 0) { return 'hold' }
+  if ($Console.Redirected -or $Console.Ci -or (@($Console.Args) -match '^[-/]noni')) { return 'exit' }
+  if (Test-ShellOutlivesScript -ShellArgs $Console.Args) { return 'return' }
+  return 'wait'
+}
+
+# A host that cannot report keystrokes (ISE, a redirected console) throws on KeyAvailable:
+# caught, and nothing is waited for.
 function Complete-Bootstrap {
   param([int]$Code, [int]$HoldSec = 60)
   # On the $CommonStop path its helper never loaded: the same question, asked inline.
   try { $canPrompt = if ($script:CommonStop) { [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } else { Test-BootstrapCanPrompt } } catch { $canPrompt = $false }
-  if ($canPrompt) {
+  $ending = Get-BootstrapEnding -Code $Code -CanPrompt $canPrompt -Console (Get-BootstrapConsole)
+  if ($ending -eq 'return') { $global:LASTEXITCODE = $Code; return }
+  if ($ending -ne 'exit') {
     try {
+      $orIn = if ($ending -eq 'hold') { " (or in ${HoldSec}s)" } else { '' }
       Write-Host ""
-      Write-Host "  This window closes when you press a key (or in ${HoldSec}s)." -ForegroundColor DarkGray
+      Write-Host "  This window closes when you press a key${orIn}." -ForegroundColor DarkGray
       $deadline = (Get-Date).AddSeconds($HoldSec)
-      # DRAIN FIRST. KeyAvailable reports whatever is sitting in the console input
-      # buffer, not a press since the hold began -- and install-wsl.ps1 just ran as a
-      # child on THIS console, with its own prompts. Any key the user tapped during
-      # a 15-40 minute install (an extra Enter at a prompt, the trailing newline of
-      # `irm ... | iex`, a keystroke at a spinner) is still queued, would make
-      # the `while` false on its FIRST evaluation, and would close the window over the
-      # summary -- reproducing the exact failure this function exists to stop,
-      # under a line that just promised to wait.
+      # Drain first: a key tapped during the install is still queued, and would end the
+      # wait before it began.
       while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
-      while (-not [Console]::KeyAvailable -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+      while (-not [Console]::KeyAvailable -and ($ending -eq 'wait' -or (Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 200 }
       if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
     } catch {}
   }
@@ -1287,7 +1290,7 @@ if (-not $env:TRACEBLOC_PESTER) {
   if ($PSVersionTable.PSEdition -eq "Core" -and -not $IsWindows) {
     Write-Host "  " -NoNewline; Write-Host ([char]0x2716) -ForegroundColor Red -NoNewline
     Write-Host " This script is for Windows. On macOS / Linux use:" -ForegroundColor Red
-    Write-Host "  curl -fsSL https://github.com/tracebloc/client/releases/latest/download/install.sh | bash" -ForegroundColor Cyan
+    Write-Host "  bash <(curl -fsSL https://tracebloc.io/i.sh)" -ForegroundColor Cyan
     # A BARE exit, deliberately, and the only one outside Complete-Bootstrap. This
     # branch is reachable only on macOS/Linux (`Core -and -not $IsWindows`), where
     # this script runs as a child `pwsh` and `exit` closes no window at all -- and
@@ -1307,5 +1310,6 @@ if (-not $env:TRACEBLOC_PESTER) {
     Remove-Item -LiteralPath $commonTmp -Force -ErrorAction SilentlyContinue
   }
   if ($script:CommonStop) { Write-Host "  $($script:CommonStop)" -ForegroundColor Red; Complete-Bootstrap -Code 1 }
-  Invoke-BootstrapMain -BootstrapArgs $args
+  # The stop above returns when the person's own prompt goes on after this script.
+  if (-not $script:CommonStop) { Invoke-BootstrapMain -BootstrapArgs $args }
 }

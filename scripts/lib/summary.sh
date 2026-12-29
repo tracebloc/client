@@ -892,7 +892,7 @@ _summary_connected() {
   echo ""
   echo -e "  Your secure environment is running and online."
   echo ""
-  _summary_row "Environment" "$ns"
+  _summary_row "Environment" "${_TB_ENVIRONMENT_NAME:-${TRACEBLOC_ENVIRONMENT_NAME:-$ns}}"
   [[ -z "$machine" ]] || _summary_row "Machine" "$machine"
   [[ -z "${_TB_COMPUTE_SHOWN:-}" ]] || _summary_row "Compute" "$_TB_COMPUTE_SHOWN"
   _summary_row "Training" "${training:-$mode}"
@@ -1011,7 +1011,8 @@ print_summary() {
         echo -e "  ${TB_WARN}⚠${RESET}  Almost there — tracebloc is installed but still starting."
         echo ""
         echo -e "  Components are still downloading/starting (first run can take a few minutes)."
-        echo -e "  Check progress:   ${TB_CMD}$(tb_kubectl_shown) get pods -n ${ns}${RESET}"
+        echo -e "  Check progress:   ${TB_CMD}tracebloc doctor${RESET}"
+        if [[ -n "$logdir" ]]; then echo -e "  Logs:             ${logdir}"; fi
         echo ""
         echo -e "  Your secure environment will show as ${BOLD}🟢 Online${RESET} at ${TB_LINK}$(_dashboard_url)${RESET}"
         echo -e "  once it finishes. ${DIM}Re-running this installer is safe.${RESET}"

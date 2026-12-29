@@ -138,7 +138,7 @@ fi
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     echo "[ERROR] Windows detected. Use PowerShell instead:"
-    echo "  irm https://github.com/tracebloc/client/releases/latest/download/install.ps1 | iex"
+    echo "  irm https://tracebloc.io/i.ps1 | iex"
     exit 1 ;;
 esac
 
@@ -466,8 +466,8 @@ if [[ "$REF" == "__TRACEBLOC_RELEASE_REF__" ]]; then
     echo "[WARN]  No pinned release ref baked into this installer; falling back to 'main' because TRACEBLOC_ALLOW_UNVERIFIED=1." >&2
   else
     echo "[ERROR] This installer wasn't stamped with a pinned release tag, so it can't verify what it fetches." >&2
-    echo "        Install from a release URL:" >&2
-    echo "          curl -fsSL https://github.com/tracebloc/client/releases/latest/download/install.sh | bash" >&2
+    echo "        Install the published release:" >&2
+    echo "          bash <(curl -fsSL https://tracebloc.io/i.sh)" >&2
     echo "        or, for local development only, re-run with TRACEBLOC_ALLOW_UNVERIFIED=1." >&2
     exit 1
   fi

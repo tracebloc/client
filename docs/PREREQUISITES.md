@@ -43,7 +43,7 @@ sudo ubuntu-drivers install --gpgpu nvidia:580-server
 **Without administrator rights.** An administrator runs this once, with your user name in place of `<user>`:
 
 ```bash
-export TRACEBLOC_SUBSTRATE=k3s TRACEBLOC_PREPARE_USER=<user> && curl -fsSL https://tracebloc.io/i.sh | bash -s -- prepare-host
+export TRACEBLOC_SUBSTRATE=k3s TRACEBLOC_PREPARE_USER=<user> && bash <(curl -fsSL https://tracebloc.io/i.sh) prepare-host
 ```
 
 This sets up k3s and adds you to the `tracebloc` group. Log out and back in, then run the installer with no `sudo`. To list the commands it would run as root, without running any, add `--print` after `prepare-host`.

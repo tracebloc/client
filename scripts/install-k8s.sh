@@ -7,7 +7,7 @@
 #  GPUs    : NVIDIA (Linux)  ✓     AMD (Linux) ✓     macOS passthrough ✗
 #
 #  Usage (macOS / Linux):
-#    curl -fsSL https://tracebloc.io/i.sh | bash
+#    bash <(curl -fsSL https://tracebloc.io/i.sh)
 #    -- OR --
 #    chmod +x install-k8s.sh && ./install-k8s.sh
 #
@@ -306,7 +306,7 @@ _main_dispatch() {
   # name before anything below installs, writes or starts. A bootstrap too old to
   # have fetched reinstall.sh cannot read it, so it refuses by name too.
   declare -F refuse_k3d_machine >/dev/null 2>&1 \
-    || error "This installer build can't check whether this machine runs tracebloc on k3d (stale bootstrap), and k3s is never set up beside it. Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"
+    || error "This installer build can't check whether this machine runs tracebloc on k3d (stale bootstrap), and k3s is never set up beside it. Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"
   refuse_k3d_machine
 
   # prepare-host: the standalone, admin-run Tier-2 step — installs the privileged
@@ -349,12 +349,12 @@ _main_dispatch() {
     if declare -F run_prepare_host >/dev/null 2>&1; then
       run_prepare_host; _ph_rc=$?; [[ $_ph_rc -ne 0 ]] || _tb_done=1; exit "$_ph_rc"
     fi
-    error "This installer build doesn't include prepare-host (stale bootstrap). Re-run: curl -fsSL https://tracebloc.io/i.sh | bash -s -- prepare-host"
+    error "This installer build doesn't include prepare-host (stale bootstrap). Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh) prepare-host"
   done
   # --print lists prepare-host's commands; an install has no --print, and must never
   # start one when an administrator asked only to see a plan.
   [[ -z "$TRACEBLOC_PREPARE_PRINT" ]] \
-    || error "--print lists what prepare-host would run as root, and runs none of it. Ask for it with prepare-host: curl -fsSL https://tracebloc.io/i.sh | bash -s -- prepare-host --print"
+    || error "--print lists what prepare-host would run as root, and runs none of it. Ask for it with prepare-host: bash <(curl -fsSL https://tracebloc.io/i.sh) prepare-host --print"
 }
 
 # The run committed to installing: its flags, the checks before its log, the log itself.
@@ -454,15 +454,15 @@ _main_steps_a_to_c() {
   step_header a "Checking your machine"
   run_preflight
   detect_gpu
-  # Host audit: capability/privilege probe + the chosen install tier. Sets INSTALL_TIER,
-  # which install_linux's _route_install_tier honours. Guarded so a stale bootstrap
-  # without probe.sh simply skips it (routing then proceeds exactly as before).
+  # Host audit: capability/privilege probe + the chosen install tier (INSTALL_TIER).
+  # Guarded: a stale bootstrap without probe.sh simply skips it.
   if declare -F host_audit >/dev/null 2>&1; then
     host_audit
   fi
   # The chart step e installs, checked against tracebloc's signature while nothing on
   # the machine has changed yet (verify_client_chart), so a refusal can say so.
   verify_client_chart --before-deps
+  if declare -F native_k3s_ask_rights >/dev/null 2>&1; then native_k3s_ask_rights; fi
   step_end a
 
   # ── b) Install dependencies ──────────────────────────────────────────────

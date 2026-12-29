@@ -347,11 +347,11 @@ _native_k3s_stage_install_script() {
   # --print copies nothing; the run verifies the script before running it.
   if tb_root_planning; then return 0; fi
   src="$(_native_k3s_vendored_install_script)" && [[ -r "$src" ]] \
-    || error "This installer build doesn't include k3s's install script (scripts/vendor/k3s-install.sh: stale bootstrap). Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"
+    || error "This installer build doesn't include k3s's install script (scripts/vendor/k3s-install.sh: stale bootstrap). Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"
   _native_k3s_install_script_body "$src" >"$dest" \
     || error "native k3s: couldn't copy k3s's install script from ${src}."
   _verify_sha256 "$want" "$dest" \
-    || { rm -f "$dest"; error "k3s's install script in this installer (${src}) does not match its pinned sha256 (${want}), so it was not run. Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"; }
+    || { rm -f "$dest"; error "k3s's install script in this installer (${src}) does not match its pinned sha256 (${want}), so it was not run. Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"; }
 }
 
 # _native_k3s_run_install_script SCRIPT -- run upstream's install.sh as root over the
@@ -800,8 +800,8 @@ _native_k3s_ensure_bridge_module() {
 }
 
 # _native_k3s_install_linux -- step b on native k3s (D3, D9). k3s runs as root, so
-# administrator rights are asked for ONCE, here, and the keepalive preflight_sudo
-# starts covers the rest of the run. A usable Docker does not make this Tier 0:
+# administrator rights are asked for ONCE, by the end of step a (native_k3s_ask_rights),
+# and the keepalive preflight_sudo starts covers the rest of the run. A usable Docker does not make this Tier 0:
 # Tier 0 promises no administrator rights, and native k3s cannot keep that promise,
 # so the run is Tier 2 and the record gets its root copy. Tier 1 (rootless) does not
 # exist on k3s (D3). No Docker, no k3d and no kubectl download: upstream's install.sh
@@ -823,20 +823,9 @@ _native_k3s_install_linux() {
   # shellcheck disable=SC2034  # consumed cross-file by diagnose.sh
   INSTALL_TIER_REASON="native-k3s"
   log "step b: native k3s: tier 2 (k3s runs as root; administrator rights once)"
-  # A password that fails is an administrator's prepare-host to answer (the helper
-  # ends this remedy once the password is in). With no sudo at all, preflight_sudo
-  # says so in its own words; the prepare-host way forward goes to its machine line.
-  # On a host prepared for this user, what it still lacks and its own way forward
-  # are the remedy, sudo or none (tb_fail_firm).
-  if [[ -n "$why" ]]; then
-    local next cmd
-    next="$(_native_k3s_prepared_reason "$why" next)"; cmd="$(_native_k3s_prepared_reason "$why" cmd)"
-    if [[ -n "$cmd" ]]; then tb_fail_next "$next" "$cmd"; else tb_fail_next "$next"; fi
-    tb_fail_firm
-  else
-    tb_fail_next "Ask an administrator to run this once, then run the installer again:" "$(_native_k3s_prepare_host_cmd)"
-  fi
-  _native_k3s_host_prereqs "install system tools" "Re-run as a user allowed to sudo, or as root. $(_native_k3s_prepare_host_remedy "$why")"
+  # Step a asked for the password already (native_k3s_ask_rights): this asks again only
+  # when sudo has forgotten it since.
+  _native_k3s_with_rights "$why" _native_k3s_host_prereqs
   _set_tools_target
   local saved_umask
   saved_umask="$(umask)"
@@ -893,7 +882,7 @@ _native_k3s_refuse_host() {
     Linux) ;;
     Darwin)
       declare -F _mac_ct_refuse_host >/dev/null 2>&1 \
-        || error "This installer build can't check whether this Mac can run native k3s (mac-container.sh is missing: stale bootstrap). Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"
+        || error "This installer build can't check whether this Mac can run native k3s (mac-container.sh is missing: stale bootstrap). Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"
       _mac_ct_refuse_host
       return 0 ;;
     *) error "Native k3s runs on Linux and on a Mac with Apple silicon only for now, and this machine runs ${OS:-an unknown OS}." ;;
@@ -1154,7 +1143,7 @@ _native_k3s_create_cluster() {
   # On a Mac, native k3s is the node in Apple's VM (mac-container.sh, 2.1 part 6).
   if [[ "${OS:-}" == "Darwin" ]]; then
     declare -F _mac_ct_create_cluster >/dev/null 2>&1 \
-      || error "This installer build can't set up native k3s on a Mac (mac-container.sh is missing: stale bootstrap). Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"
+      || error "This installer build can't set up native k3s on a Mac (mac-container.sh is missing: stale bootstrap). Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"
     _mac_ct_create_cluster
     return 0
   fi

@@ -224,7 +224,7 @@ tb_substrate_resolve() {
         else
           TB_SUBSTRATE_REFUSAL="TRACEBLOC_SUBSTRATE=${TRACEBLOC_SUBSTRATE_RESOLVED}, which this installer no longer sets up $(_tb_substrate_where). Unset TRACEBLOC_SUBSTRATE: it sets up native ${TB_SUBSTRATE_FRESH_LINUX} here."
         fi ;;
-      2) TB_SUBSTRATE_REFUSAL="TRACEBLOC_SUBSTRATE=${TRACEBLOC_SUBSTRATE_RESOLVED}, and this installer build cannot tell whether it runs inside WSL (probe.sh is missing), so it cannot tell whether ${TRACEBLOC_SUBSTRATE_RESOLVED} is set up here. Re-run: curl -fsSL https://tracebloc.io/i.sh | bash" ;;
+      2) TB_SUBSTRATE_REFUSAL="TRACEBLOC_SUBSTRATE=${TRACEBLOC_SUBSTRATE_RESOLVED}, and this installer build cannot tell whether it runs inside WSL (probe.sh is missing), so it cannot tell whether ${TRACEBLOC_SUBSTRATE_RESOLVED} is set up here. Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)" ;;
     esac
     return 0
   fi
@@ -232,7 +232,7 @@ tb_substrate_resolve() {
   rec="$(tb_record_path)"
   if [[ "${OS:-$(uname -s 2>/dev/null)}" == "Darwin" ]]; then
     if ! left="$(_tb_substrate_fresh_here)"; then
-      TB_SUBSTRATE_REFUSAL="This installer build retires every runtime it supports (${TB_SUBSTRATES// /, }) on a Mac, or none, so it cannot tell which one to set up here. Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"
+      TB_SUBSTRATE_REFUSAL="This installer build retires every runtime it supports (${TB_SUBSTRATES// /, }) on a Mac, or none, so it cannot tell which one to set up here. Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"
       return 0
     fi
     TRACEBLOC_SUBSTRATE_RESOLVED="$left"; TB_SUBSTRATE_SOURCE="the one substrate on a Mac"
@@ -288,7 +288,7 @@ _tb_substrate_move_retired() {
   case "$rc" in
     0) TRACEBLOC_SUBSTRATE_RESOLVED="$TB_SUBSTRATE_FRESH_LINUX"
        TB_SUBSTRATE_MOVED="${2} says this machine runs on ${1}, which this installer no longer sets up $(_tb_substrate_where)." ;;
-    2) TB_SUBSTRATE_REFUSAL="${2} says this machine runs on ${1}, and this installer build cannot tell whether it runs inside WSL (probe.sh is missing), so it cannot tell whether ${1} is still set up here. Re-run: curl -fsSL https://tracebloc.io/i.sh | bash" ;;
+    2) TB_SUBSTRATE_REFUSAL="${2} says this machine runs on ${1}, and this installer build cannot tell whether it runs inside WSL (probe.sh is missing), so it cannot tell whether ${1} is still set up here. Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)" ;;
   esac
   return 0
 }

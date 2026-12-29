@@ -215,7 +215,7 @@ function Register-KeepaliveTask {
     }
     Start-ScheduledTask -TaskName $KeepaliveTaskName -ErrorAction Stop
   } catch {
-    throw "The logon task that keeps the tracebloc WSL distro running could not be set up for this user ($($_.Exception.Message)). Run this installer again."
+    Stop-KeepaliveTaskRefused -ErrorRecord $_
   }
   # Two clocks, as the core's waits keep them: the seconds slept, so a stubbed
   # sleep still ends it, and the wall clock, since each probe takes time too.
@@ -712,7 +712,7 @@ function ConvertTo-DistroPath {
 # (section 4), empty when this host judged no NVIDIA GPU. -Handover names the
 # run's handover file. -CredentialStdin tells the core to read the
 # credential from its stdin first, and -CredentialReissued that the account steps
-# asked for a new one.
+# asked for a new one. -EnvironmentName is the name the core's summary shows.
 function New-CoreRunArguments {
   param(
     [string]$Phase,
@@ -720,6 +720,7 @@ function New-CoreRunArguments {
     [string]$Kubeconfig,
     [string]$LogDir,
     [string]$Handover,
+    [string]$EnvironmentName,
     [switch]$CredentialStdin,
     [switch]$CredentialReissued
   )
@@ -739,6 +740,7 @@ function New-CoreRunArguments {
     if ($value) { $a += "$name=$value" }
   }
   if ($Handover) { $a += "$CoreHandoverVar=$Handover" }
+  if ($EnvironmentName) { $a += "TRACEBLOC_ENVIRONMENT_NAME=$EnvironmentName" }
   if ($CredentialStdin) { $a += 'TRACEBLOC_CREDENTIAL_STDIN=1' }
   if ($CredentialReissued) { $a += "$CredentialReissuedVar=1" }
   $a += @('bash', "$Core/install-k8s.sh")
@@ -839,6 +841,7 @@ function Invoke-CoreRun {
 function Invoke-WslCore {
   param([string]$CoreDir)
   $credential = Get-HostPresetCredential
+  $script:HostEnvironmentName = ''
   try {
     $cli = Install-HostCli -Optional:($null -ne $credential)
     Clear-RetiredToolPath
@@ -887,7 +890,7 @@ function Invoke-WslCore {
       Log "Installing tracebloc in the tracebloc WSL distro..."
       Write-SectionEnd
       $clientHandover = (ConvertTo-DistroPath -Path $handDir) + '/' + $CoreClientHandoverFile
-      $rc = Invoke-CoreRun -ArgumentList (New-CoreRunArguments -Phase $CorePhaseClient -Core $core -Kubeconfig $kubeconfig -LogDir $logDir -Handover $clientHandover -CredentialStdin -CredentialReissued:$reissue) -Stdin $credential
+      $rc = Invoke-CoreRun -ArgumentList (New-CoreRunArguments -Phase $CorePhaseClient -Core $core -Kubeconfig $kubeconfig -LogDir $logDir -Handover $clientHandover -EnvironmentName $script:HostEnvironmentName -CredentialStdin -CredentialReissued:$reissue) -Stdin $credential
       # The client run exits 0 still starting too: see Invoke-HostExample.
       $script:HostClientState = Read-CoreClientState -Path (Join-Path $handDir $CoreClientHandoverFile)
       return $rc
@@ -1043,6 +1046,8 @@ function Invoke-WslInstall {
   # Never the distro beside a retired Windows install (section 6): refused by
   # name, from the files it left, before WSL is touched.
   Assert-NoRetiredInstall
+  # The logon task below, tried first: a PC that refuses it says so before any download.
+  Assert-KeepaliveTaskAllowed
   # A restart stops with 2, the declared "restart, then re-run" code, which
   # install.ps1 passes through and the e2e harness reads.
   if ((Confirm-WslReady) -eq 'restart') {
@@ -1056,8 +1061,7 @@ function Invoke-WslInstall {
   # Register-KeepaliveTask sets this once the task is registered, before it starts
   # it and waits, so a refusal there still names the task it left.
   $script:KeepaliveRegistered = $false
-  # Invoke-WslCore sets these once its account steps signed the host CLI in, and
-  # once the client run handed over the client's state.
+  # Invoke-WslCore sets these once the host CLI is signed in and the client run is back.
   $script:HostSignedInCli = $null
   $script:HostKubeContext = ''
   $script:HostClientState = $null

@@ -374,7 +374,7 @@ _client_helm_one_client_guard() {
   # An unreadable stage refuses too (assess.sh's stage-unread); no reader is a refusal.
   if [[ -n "$existing_ns" ]]; then
     declare -F _assess_stage_mismatch >/dev/null 2>&1 \
-      || error "Refusing to install: the stage of the secure environment already here cannot be compared with this command."
+      || error "Refusing to install: this installer build can't check the secure environment already here (stale bootstrap). Run the installer again."
     if _assess_stage_mismatch "$existing_ns" "${INSTALLED_CLIENT_RELEASE:-}"; then _assess_refuse_stage_mismatch; fi
   fi
 

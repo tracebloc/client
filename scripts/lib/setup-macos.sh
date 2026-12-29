@@ -69,6 +69,6 @@ install_macos() {
   [[ -n "$left" && "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "$left" ]] \
     || error "This installer sets up only ${left:-one runtime} on a Mac, and this run resolved '${TRACEBLOC_SUBSTRATE_RESOLVED:-}'. Unset TRACEBLOC_SUBSTRATE, then re-run."
   declare -F _mac_ct_install_macos >/dev/null 2>&1 \
-    || error "This installer build can't set up the macOS node (mac-container.sh is missing: stale bootstrap). Re-run: curl -fsSL https://tracebloc.io/i.sh | bash"
+    || error "This installer build can't set up the macOS node (mac-container.sh is missing: stale bootstrap). Re-run: bash <(curl -fsSL https://tracebloc.io/i.sh)"
   _mac_ct_install_macos
 }

@@ -396,6 +396,53 @@ function Get-HostVirtualization {
   }
   return [pscustomobject]@{ State = 'cannot-tell'; Why = 'the processor reported no virtualization flag' }
 }
+# The logon task that keeps the distro running (section 3), tried before anything long
+# runs: a task like it, registered for this user under its own name and removed again.
+$KeepaliveCheckTaskName = 'tracebloc-check'
+function Assert-KeepaliveTaskAllowed {
+  $made = $false
+  try {
+    $a = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\cmd.exe" -Argument '/c exit'
+    $register = {
+      param([string]$User)
+      $t = New-ScheduledTaskTrigger -AtLogOn -User $User
+      Register-ScheduledTask -TaskName $KeepaliveCheckTaskName -Action $a -Trigger $t -Force -ErrorAction Stop | Out-Null
+    }
+    try { & $register "$env:USERDOMAIN\$env:USERNAME" } catch { & $register (Get-BootstrapIdentityName) }
+    $made = $true
+  } catch {
+    Stop-KeepaliveTaskRefused -ErrorRecord $_
+  } finally {
+    # Asked for whatever the registration said: a refusal can follow a task already made.
+    try { Unregister-ScheduledTask -TaskName $KeepaliveCheckTaskName -Confirm:$false -ErrorAction Stop } catch {
+      if ($made) { Warn "Couldn't remove the test task $KeepaliveCheckTaskName. It does nothing, and you can delete it in Task Scheduler." }
+    }
+  }
+}
+
+# Whether Windows refused ERRORRECORD's call for lack of rights, in any display language.
+function Test-AccessDenied {
+  param($ErrorRecord)
+  $e = $ErrorRecord.Exception
+  return ($e -is [System.UnauthorizedAccessException] -or $e.HResult -eq -2147024891 -or
+    "$($e.NativeErrorCode)" -eq 'AccessDenied' -or
+    "$($ErrorRecord.FullyQualifiedErrorId) $($e.Message)" -match '0x80070005|Access is denied')
+}
+
+# Ends the run on a logon task Windows would not register or start. Running elevated
+# helps only an administrator's own account: another one's owns its own WSL distros.
+function Stop-KeepaliveTaskRefused {
+  param($ErrorRecord)
+  $why = "The logon task that keeps the tracebloc WSL distro running could not be set up for this user ($($ErrorRecord.Exception.Message))."
+  if (-not (Test-AccessDenied $ErrorRecord)) {
+    Stop-Setup -What "Windows couldn't create the task that starts tracebloc when you sign in" -Reason "$why Run this installer again."
+  }
+  $what = "This PC doesn't let you create the task that starts tracebloc when you sign in"
+  if ((Test-BootstrapUserIsAdmin) -and -not (Test-BootstrapElevated)) {
+    Stop-Setup -What $what -Next 'Open PowerShell as an administrator, then run the installer again:' -Reason "$why Open PowerShell as an administrator, with this same account, and run this installer again."
+  }
+  Stop-Setup -What $what -Next "Ask your IT team to let your account create scheduled tasks,`nthen run the installer again:" -Reason "$why Ask your IT team to let this account create scheduled tasks, then run this installer again as yourself."
+}
 
 # 'ready', or 'restart' (a restart is needed first: the caller stops with the
 # reboot handoff code). Every other outcome throws its own named refusal.

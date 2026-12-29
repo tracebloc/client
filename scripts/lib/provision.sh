@@ -296,15 +296,13 @@ _detect_location_zone() {
   return 0
 }
 
-# _report_create_failure LOGFILE LOCATION — surface the REAL reason `client create`
-# failed on the terminal instead of a generic "see the log". Nothing sensitive is
-# exposed: a failed create minted no credential, so its captured output holds only
-# the error. Special-cases the commonest tripwire — an unrecognized carbon zone
-# (e.g. a city like "berlin" typed instead of a zone code).
+# _report_create_failure LOGFILE LOCATION [env|auto] -- why `client create` failed, as a
+# plain sentence and a next step; its raw words are the log's. A failed create minted no
+# credential, so its output holds only the error. A rejected location has its own words.
 _report_create_failure() {
-  local out="$1" loc="$2" src="${3:-auto}" errmatches errline l
+  local out="$1" loc="$2" src="${3:-auto}"
   echo ""
-  if grep -qiE 'location.*not a valid choice' "$out" 2>/dev/null; then
+  if [[ "$(_create_failure_why "$out")" == location ]]; then
     warn "\"${loc:-that location}\" isn't a recognized carbon zone — the secure environment wasn't created."
     # The rejected value came either from TRACEBLOC_CLIENT_LOCATION (an explicit
     # override the operator set) or from the silent timezone auto-derivation.
@@ -321,23 +319,90 @@ _report_create_failure() {
     fi
     return 0
   fi
-  # `head -4` closes the pipe once grep has produced 4 matches; under pipefail the
-  # substitution then yields 141 and errexit aborts _report_create_failure before
-  # warn/hint print why provisioning failed -- its entire purpose. The CLI ends a failure
-  # on "  ✖ <reason>"; older CLIs wrote "Error: <reason>". Read both, and hand the lines
-  # below the older shape (sed reads to the end, so nothing closes the pipe early).
-  errmatches="$(grep -aE 'Error:|✖|HTTP [0-9][0-9][0-9]|refused|timed? ?out|unauthorized|forbidden|denied' "$out" 2>/dev/null | LC_ALL=C sed -E 's/^[[:space:]]*✖ /Error: /' || true)"
-  errline="$(head -4 <<<"$errmatches")"
-  # A person reads what tracebloc answered, under one ✖ line; machines the whole lines.
-  if [[ -n "$errline" ]]; then
-    tb_machine_lines warn "The secure environment couldn't be provisioned:"
-    while IFS= read -r l; do [[ -z "$l" ]] || tb_machine_lines hint "$l"; done <<<"$errline"
-    _tb_err_line "Couldn't register this machine" 2>&1
-    while IFS= read -r l; do [[ -z "$l" ]] || echo "    ${l#Error: }"; done <<<"$errline"
-  else
-    tb_machine_lines warn "The secure environment couldn't be provisioned."
-    _tb_err_line "Couldn't register this machine" 2>&1
-  fi
+  # Machines read the CLI's own lines; a person reads what they mean and what to do.
+  _create_failure_raw "$out"
+  _create_failure_said "$out"
+}
+
+# _create_failure_raw OUT -- the failure lines of a create's output, for machines: the CLI
+# ends a failure on "  ✖ <reason>", an older one on "Error: <reason>".
+_create_failure_raw() {
+  local lines l
+  lines="$(grep -aE 'Error:|✖|HTTP [0-9][0-9][0-9]|refused|timed? ?out|unauthorized|forbidden|denied' "$1" 2>/dev/null | LC_ALL=C sed -E 's/^[[:space:]]*✖ /Error: /' || true)"
+  if [[ -z "$lines" ]]; then tb_machine_lines warn "The secure environment couldn't be provisioned."; return 0; fi
+  tb_machine_lines warn "The secure environment couldn't be provisioned:"
+  while IFS= read -r l; do [[ -z "$l" ]] || tb_machine_lines hint "$l"; done <<<"$lines"
+}
+
+# _create_failure_why OUT -- why tracebloc didn't register this machine, in one word, from
+# the create's output: other when nothing here knows it. install-wsl-account.ps1's
+# Get-CreateFailureWhy is its twin; a Pester case holds the two to one table.
+_create_failure_why() {
+  local pat why
+  while IFS='|' read -r why pat; do
+    if grep -qiE "${pat//;/|}" "$1" 2>/dev/null; then printf '%s' "$why"; return 0; fi
+  done <<'WHY'
+location|location.*not a valid choice
+owner|only the owner of this secure environment
+denied|CLIENT_WRITE;don't have permission
+in-use|cluster_in_use
+conflict|cluster_conflict;already registered to another tracebloc account
+old-cli|CLI is too old;HTTP 426
+login|HTTP 401;not (logged|signed) in;(login|session|token) (has |is )?expired
+busy|HTTP (429;5[0-9][0-9])
+network|connection refused;connection reset;timed? ?out;deadline exceeded;no such host;network is unreachable;x509
+WHY
+  printf other
+}
+
+# _create_failure_said OUT -- the ✖ line for that reason, and the end block's next step.
+_create_failure_said() {
+  local out="$1" what="Couldn't register this machine" who mail reason=""
+  who="$(awk '/^  Ask (one of these owners|its owner)/ {on=1; next} on && /^    .+@/ {sub(/^ +/, ""); gsub(/\\/, ""); gsub(/: +/, ": "); printf "\\n  %s", $0; next} {on=0}' "$out" 2>/dev/null || true)"
+  case "$(_create_failure_why "$out")" in
+    owner)
+      what="This secure environment belongs to someone else"
+      tb_fail_next "Ask its owner to run the installer on this machine, or to delete it:${who}" "" ;;
+    denied)
+      what="Your account can't add a secure environment"
+      if [[ -n "$who" ]]; then tb_fail_next "Ask one of these people for access, then run the installer again:${who}"
+      else tb_fail_next "Ask an owner or admin of your organisation for access, then run the installer again:"; fi ;;
+    in-use)
+      what="Another of your secure environments already runs on this machine"
+      tb_fail_next "Delete it first, then run the installer again:" "tracebloc delete" ;;
+    conflict)
+      what="This machine's secure environment is in another account"
+      mail="$(LC_ALL=C sed -nE 's/.*another tracebloc account \(([^ ()]+@[^ ()]+)\).*/ (\1)/p' "$out" 2>/dev/null)"
+      tb_fail_next "Ask its owner${mail%%$'\n'*} to delete it, or log in with that account,\nthen run the installer again:" ;;
+    old-cli)
+      what="This tracebloc CLI is too old to register this machine"
+      tb_fail_next "Update it, then run the installer again:" "curl -fsSL ${TRACEBLOC_CLI_INSTALL_URL} | sh" ;;
+    login)
+      what="Your login is no longer valid"
+      tb_fail_next "Run the installer again to log in:" ;;
+    busy)
+      what="tracebloc couldn't register this machine right now"
+      tb_fail_next "Wait a few minutes, then run the installer again:" ;;
+    network)
+      what="Couldn't reach tracebloc to register this machine"
+      tb_fail_next "Check this machine's connection and proxy, then run the installer again:" ;;
+    *)
+      # The CLI's own reason is shown when it is a sentence, never an address or a code.
+      reason="$(LC_ALL=C sed -nE 's/^(Error:|[[:space:]]*✖) //p' "$out" 2>/dev/null | LC_ALL=C grep -vE 'https?://|HTTP [0-9]|[{}<>]|[a-z]_[a-z]' || true)"
+      tb_fail_next "Run the installer again. If it stops here again, send the log below\nto support@tracebloc.io:" ;;
+  esac
+  _tb_err_line "$what" 2>&1
+  [[ -z "$reason" ]] || echo "    ${reason%%$'\n'*}"
+}
+
+# _environment_name OUT -- the name tracebloc has for this secure environment, for the
+# summary (_TB_ENVIRONMENT_NAME): as the create's output OUT says it, Go-quoted, else as
+# its plan did (_plan_name).
+_environment_name() {
+  local said
+  said="$(LC_ALL=C sed -nE 's/.*secure environment "(([^"\\]|\\.)+)" \(namespace .*/\1/p' "$1" 2>/dev/null || true)"
+  said="${said%%$'\n'*}"; said="${said//\\\"/\"}"; said="${said//\\\\/\\}"
+  _TB_ENVIRONMENT_NAME="$(printf '%s' "${said:-${_plan_name:-}}" | LC_ALL=C tr -d '\000-\037\177')"
 }
 
 # _account_owns_namespace NS — does the signed-in account's client list include a
@@ -810,9 +875,10 @@ _provision_mint() {
   cat "$_create_out" >>"${LOG_FILE:-/dev/null}" 2>/dev/null || true
   # A reconnect (the CLI reissued the existing client's credential) is handed
   # over like a mint; remember it so the summary below doesn't say "Registered".
+  _environment_name "$_create_out"
   local _reconnected=0
   grep -q "Reconnecting this machine's existing client" "$_create_out" 2>/dev/null && _reconnected=1
-  [[ -f "$cred_file" ]] || { tb_live_stop; _show_create_notices "$_create_out"; rm -f "$_create_out"; error "client create did not write the credential file ($cred_file)."; }
+  [[ -f "$cred_file" ]] || { tb_live_stop; _show_create_notices "$_create_out"; rm -f "$_create_out"; error_said "Couldn't register this machine" "client create did not write the credential file ($cred_file)."; }
 
   _provision_take_credential "$cred_file" "$_reuse_ns" "$_reconnected" "$_create_out"
 }
@@ -946,9 +1012,10 @@ _provision_take_credential() {
     unset TRACEBLOC_CLIENT_ID TRACEBLOC_CLIENT_PASSWORD namespace TRACEBLOC_NAMESPACE TRACEBLOC_CLIENT_ADOPTED _PROVISION_CRED_OLD_NS
     if [[ -n "${TRACEBLOC_STDIN_CRED_FILE:-}" && "$cred_file" == "$TRACEBLOC_STDIN_CRED_FILE" ]]; then
       TB_EXIT_REFUSED=1
-      error "The credential the Windows installer handed over isn't one this installer reads (${_PROVISION_CRED_WHY}), so this machine was not registered. Re-run the installer from Windows."
+      error_said "Couldn't register this machine" "The credential the Windows installer handed over isn't one this installer reads (${_PROVISION_CRED_WHY}), so this machine was not registered. Re-run the installer from Windows."
     fi
-    error "The credential file 'tracebloc client create' wrote isn't one this installer reads (${_PROVISION_CRED_WHY}). Update the tracebloc CLI (curl -fsSL ${TRACEBLOC_CLI_INSTALL_URL} | sh), then re-run the installer."
+    tb_fail_next "Update the tracebloc CLI, then run the installer again:" "curl -fsSL ${TRACEBLOC_CLI_INSTALL_URL} | sh"
+    error_said "Couldn't register this machine" "The credential file 'tracebloc client create' wrote isn't one this installer reads (${_PROVISION_CRED_WHY}). Update the tracebloc CLI (curl -fsSL ${TRACEBLOC_CLI_INSTALL_URL} | sh), then re-run the installer."
   fi
   # The file's namespace: TRACEBLOC_NAMESPACE, else the key a CLI before 0.10.58 wrote alone.
   if [[ -n "${TRACEBLOC_NAMESPACE:-}" ]]; then namespace="$TRACEBLOC_NAMESPACE"
