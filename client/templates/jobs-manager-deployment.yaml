@@ -606,6 +606,7 @@ spec:
         {{- end }}
 {{- /* Refuse a mis-paired narrowing before the Deployment is patched. */ -}}
 {{- include "tracebloc.assertNarrowEdgeuserIsSafe" . }}
+{{- include "tracebloc.assertBootstrapAccountIsSafe" . }}
         {{- if (include "tracebloc.narrowEdgeuser" .) }}
         # REVOKE edgeuser to USAGE on every boot, so a
         # fleet that completed the retirement stays retired across a fresh datadir
@@ -686,6 +687,18 @@ spec:
         # DB_BOOTSTRAP_PASSWORD together (both-or-neither), so both render here or
         # neither. Rendered only when the S3 gate is on; a default install stays
         # byte-identical (the mint keeps running as edgeuser).
+        {{- if (include "tracebloc.bootstrapAccount" .) }}
+        # bootstrapAccount: the dedicated tb_bootstrap account mysqld creates at
+        # start, not root. The Secret's DB_BOOTSTRAP_PASSWORD key stays root's,
+        # so a rollback to an earlier chart still logs in as root.
+        - name: DB_BOOTSTRAP_USER
+          value: "tb_bootstrap"
+        - name: DB_BOOTSTRAP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "tracebloc.mysqlCredentialsSecret" . }}
+              key: TRACEBLOC_BOOTSTRAP_PASSWORD
+        {{- else }}
         - name: DB_BOOTSTRAP_USER
           value: "root"
         - name: DB_BOOTSTRAP_PASSWORD
@@ -693,6 +706,7 @@ spec:
             secretKeyRef:
               name: {{ include "tracebloc.mysqlCredentialsSecret" . }}
               key: DB_BOOTSTRAP_PASSWORD
+        {{- end }}
         {{- end }}
         # Ingestor image wiring for the POST /internal/submit-ingestion-run
         # endpoint. jobs-manager spawns each ingestion Job from these values

@@ -839,6 +839,24 @@
         "type": "boolean"
       }
     },
+    "bootstrapAccount": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "OPERATOR OVERRIDE, normally unset. When null the effective value comes from bootstrapAccountByEnv keyed on the resolved CLIENT_ENV. Moves jobs-manager's account-minting bootstrap off MySQL root onto the dedicated tb_bootstrap account (CREATE USER, ALL on the two application databases, each WITH GRANT OPTION, and SELECT on mysql.user), which mysqld creates through the selfRotateMysqlRoot init_file at every start. Only on an engine the chart knows is 8.x (images.mysqlClient resolves to 8.4 or 8.0): anything else keeps the root bootstrap and does not refuse. Requires bootstrapDbReparent and selfRotateMysqlRoot; the baked default declines without them, an explicit true is refused. DB_BOOTSTRAP_PASSWORD stays root's, so a rollback still logs in as root. Turning it on rolls the mysql pod once."
+    },
+    "bootstrapAccountByEnv": {
+      "type": "object",
+      "description": "Per-environment default for bootstrapAccount, keyed on the RESOLVED CLIENT_ENV (stg|prod — aliases normalized first). Off everywhere until the rollout reaches each environment.",
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "tbBootstrapPassword": {
+      "type": "string",
+      "description": "optional operator pin for the tb_bootstrap account password (3-tier resolution, mirrors tbMetaPassword). Empty = generate-and-persist in mysql-credentials as TRACEBLOC_BOOTSTRAP_PASSWORD while bootstrapAccount resolves on. Must be alphanumeric: mysqld sets the account to it inside IDENTIFIED BY '...'."
+    },
     "mysqlClaimName": {
       "type": [
         "string",

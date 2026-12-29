@@ -2878,6 +2878,57 @@ true
 {{- end }}
 
 {{/*
+  Whether jobs-manager's account-minting bootstrap logs in as the dedicated
+  tb_bootstrap account rather than root. Operator override first, else the
+  per-environment default, like its siblings; the baked default declines
+  without bootstrapDbReparent and selfRotateMysqlRoot, an explicit override is
+  refused without them (tracebloc.assertBootstrapAccountIsSafe).
+
+  ONLY ON AN ENGINE THE CHART KNOWS IS 8.x, override or not. On 8.x root holds
+  SYSTEM_USER and tb_bootstrap does not, which is what keeps it off root; on 5.7
+  CREATE USER alone can alter root. An engine tracebloc.mysqlEngineMajor cannot
+  tell ("unknown", a custom pin) resolves off: the edge keeps its root bootstrap,
+  which is what it runs today, and the render does not refuse.
+*/}}
+{{- define "tracebloc.bootstrapAccount" -}}
+{{- if has (include "tracebloc.mysqlEngineMajor" .) (list "8.4" "8.0") -}}
+{{- $override := (default dict .Values).bootstrapAccount -}}
+{{- if not (kindIs "invalid" $override) -}}
+{{- if $override }}true{{ end -}}
+{{- else -}}
+{{- $env := include "tracebloc.clientEnv" . -}}
+{{- $byEnv := default dict .Values.bootstrapAccountByEnv -}}
+{{- if and (get $byEnv $env) (include "tracebloc.bootstrapDbReparent" .) (include "tracebloc.selfRotateMysqlRoot" .) }}true{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+  Refuse a dedicated bootstrap account this release cannot create, AT RENDER
+  TIME. mysqld creates tb_bootstrap through the init_file selfRotateMysqlRoot
+  writes, and jobs-manager's bootstrap env exists only with
+  bootstrapDbReparent; without either, jobs-manager would log in as an account
+  that was never created and fail 1045 on every start.
+*/}}
+{{- define "tracebloc.assertBootstrapAccountIsSafe" -}}
+{{- if (include "tracebloc.bootstrapAccount" .) -}}
+{{-   $missing := list -}}
+{{-   if not (include "tracebloc.bootstrapDbReparent" .) -}}
+{{-     $missing = append $missing "bootstrapDbReparent is off, so jobs-manager has no bootstrap login to move" -}}
+{{-   end -}}
+{{-   if not (include "tracebloc.rotateMysqlRoot" .) -}}
+{{-     $missing = append $missing "rotateMysqlRoot is off, so the chart does not own root's password" -}}
+{{-   end -}}
+{{-   if not (include "tracebloc.selfRotateMysqlRoot" .) -}}
+{{-     $missing = append $missing "selfRotateMysqlRoot is off, so mysqld runs no init_file to create tb_bootstrap" -}}
+{{-   end -}}
+{{-   if $missing -}}
+{{-     fail (printf "bootstrapAccount is on, but this release cannot create the tb_bootstrap account jobs-manager would log in as. Blocking reasons: %s. Turn those on first, or leave bootstrapAccount unset." (join "; " $missing)) -}}
+{{-   end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
   The rotateMysqlRoot mint's existing-datadir refusal, called from
   secrets.yaml only when an existing datadir is known: dict "root" <top context>
   "pvc" <the datadir PVC's name>. Self-rotation lifts it, because mysqld then

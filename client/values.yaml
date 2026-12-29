@@ -3404,6 +3404,42 @@ selfRotateMysqlRootByEnv:
   stg: true
   prod: true
 
+# Move jobs-manager's account-minting bootstrap OFF MySQL root, onto a dedicated
+# account, `tb_bootstrap`, that holds only what the mint needs: CREATE USER, ALL
+# on the two application databases (each WITH GRANT OPTION) and SELECT on
+# mysql.user. On an 8.x engine root holds SYSTEM_USER and tb_bootstrap does not,
+# so tb_bootstrap cannot alter, drop or re-grant root.
+#
+# mysqld creates the account itself: the mysql-root-init init container adds its
+# statements to the init_file selfRotateMysqlRoot already runs at every start,
+# with a password generated once into mysql-credentials as
+# TRACEBLOC_BOOTSTRAP_PASSWORD, and lifts SYSTEM_USER from a leftover edgeuser so
+# tb_bootstrap can retire it. jobs-manager then logs in as tb_bootstrap.
+#
+# ONLY ON AN ENGINE THE CHART KNOWS IS 8.x (images.mysqlClient resolves to 8.4
+# or 8.0). On 5.7, CREATE USER alone can alter root, so there is nothing to gain;
+# on an engine the chart cannot tell (a custom pin) it stays on root. Either way
+# the render does not refuse: jobs-manager keeps the root bootstrap it has today.
+# Requires bootstrapDbReparent and selfRotateMysqlRoot; the baked default
+# declines without them, an explicit override is refused without them.
+#
+# Rolling back is safe: DB_BOOTSTRAP_PASSWORD in mysql-credentials stays root's,
+# so an earlier chart still logs in as root. tb_bootstrap is then left unused.
+#
+# UNSET by default: the effective value comes from bootstrapAccountByEnv below,
+# keyed on the resolved CLIENT_ENV. Set this to force one answer on an edge.
+bootstrapAccount:
+
+# Off everywhere until the rollout reaches each environment.
+bootstrapAccountByEnv:
+  stg: false
+  prod: false
+
+# Optional operator pin for the tb_bootstrap password, mirroring tbMetaPassword.
+# Leave "" to generate-and-persist in mysql-credentials. Must be alphanumeric
+# ([A-Za-z0-9]+): mysqld sets the account to it inside IDENTIFIED BY '...'.
+tbBootstrapPassword: ""
+
 # The claim the MySQL Deployment mounts as its datadir. Leave empty (the default)
 # and it mounts the chart's own `mysql-pvc`, exactly as before. Set it only to the
 # name of a PersistentVolumeClaim that already exists in the release namespace and

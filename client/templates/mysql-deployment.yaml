@@ -240,6 +240,34 @@ spec:
                 exit 0 ;;
             esac
             printf "ALTER USER IF EXISTS 'root'@'%%' IDENTIFIED BY '%s';\nALTER USER IF EXISTS 'root'@'localhost' IDENTIFIED BY '%s';\n" "$p" "$p" > "$dst/root-init.sql"
+            {{- if (include "tracebloc.bootstrapAccount" .) }}
+            # tb_bootstrap (bootstrapAccount): after root's lines, because mysqld
+            # skips the rest of an init_file after a statement fails. Reset to
+            # exactly its grants at every start; then lift a leftover edgeuser's
+            # SYSTEM_USER, without which tb_bootstrap may not narrow or drop it.
+            b="${TRACEBLOC_BOOTSTRAP_PASSWORD:-}"
+            case "$b" in
+              ""|*[!A-Za-z0-9]*)
+                echo "mysql-root-init: WARNING mysql-credentials has no usable (non-empty, alphanumeric) TRACEBLOC_BOOTSTRAP_PASSWORD, so tb_bootstrap is NOT created or aligned on this start" ;;
+              *)
+                # The umask leaves root-init.sql read-only, so write root's lines
+                # and these to a new file and rename it over the old one.
+                {
+                cat "$dst/root-init.sql"
+                printf "CREATE USER IF NOT EXISTS 'tb_bootstrap'@'%%' IDENTIFIED WITH mysql_native_password BY '%s';\nALTER USER 'tb_bootstrap'@'%%' IDENTIFIED WITH mysql_native_password BY '%s';\n" "$b" "$b"
+                cat <<'SQL'
+            REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'tb_bootstrap'@'%';
+            GRANT CREATE USER ON *.* TO 'tb_bootstrap'@'%' WITH GRANT OPTION;
+            GRANT ALL PRIVILEGES ON `training_test_datasets`.* TO 'tb_bootstrap'@'%' WITH GRANT OPTION;
+            GRANT ALL PRIVILEGES ON `metadata`.* TO 'tb_bootstrap'@'%' WITH GRANT OPTION;
+            GRANT SELECT ON `mysql`.`user` TO 'tb_bootstrap'@'%';
+            REVOKE IF EXISTS SYSTEM_USER ON *.* FROM 'edgeuser'@'%', 'edgeuser'@'localhost' IGNORE UNKNOWN USER;
+            SQL
+                } > "$dst/init.sql"
+                mv -f "$dst/init.sql" "$dst/root-init.sql"
+                echo "mysql-root-init: existing datadir: mysqld creates or aligns tb_bootstrap from mysql-credentials at startup" ;;
+            esac
+            {{- end }}
             printf '[mysqld]\ninit_file=%s/root-init.sql\n' "$dst" > "$dst/my.cnf"
             echo "mysql-root-init: existing datadir: mysqld sets root from mysql-credentials at startup"
         env:
@@ -251,6 +279,15 @@ spec:
               name: {{ include "tracebloc.mysqlCredentialsSecret" . }}
               key: MYSQL_ROOT_PASSWORD
               optional: true
+        {{- if (include "tracebloc.bootstrapAccount" .) }}
+        # tb_bootstrap's password, from the same Secret; optional like root's.
+        - name: TRACEBLOC_BOOTSTRAP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "tracebloc.mysqlCredentialsSecret" . }}
+              key: TRACEBLOC_BOOTSTRAP_PASSWORD
+              optional: true
+        {{- end }}
         volumeMounts:
         - name: mysql-persistent-storage
           mountPath: /var/lib/mysql/
