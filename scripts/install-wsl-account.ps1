@@ -439,14 +439,15 @@ function Format-HostCliStderr {
 # One answer from the host CLI, bounded, captured, with its stdin closed: a probe
 # never reads input. Returns its exit code, its
 # stdout lines, ErrorText (what it wrote to stderr, kept apart: the reason a probe
-# failed, and this script keeps no log to put it in) and TimedOut (it did not
+# failed, and this script keeps no log to put it in), ErrorLines (the same line by
+# line, none once stopped) and TimedOut (it did not
 # answer within TimeoutSec, so it was stopped, with what it had said by then). A
 # CLI that could not be started, or was stopped, has no exit code. Not
 # Invoke-BoundedProcess, which leaves stdin attached when there is nothing to
 # write.
 function Invoke-HostCliProbe {
   param([string]$Cli, [string[]]$ArgumentList, [int]$TimeoutSec = $HostCliProbeTimeoutSec)
-  $r = [pscustomobject]@{ ExitCode = $null; Lines = @(); ErrorText = ''; TimedOut = $false; TimeoutSec = $TimeoutSec }
+  $r = [pscustomobject]@{ ExitCode = $null; Lines = @(); ErrorText = ''; ErrorLines = @(); TimedOut = $false; TimeoutSec = $TimeoutSec }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $Cli
   $psi.Arguments = (($ArgumentList | ForEach-Object { ConvertTo-Win32Arg $_ }) -join ' ')
@@ -475,6 +476,7 @@ function Invoke-HostCliProbe {
   $text = ([string]$out.Result) -replace '\r?\n\z', ''
   if ($text) { $r.Lines = @($text -split '\r?\n') }
   $r.ErrorText = Format-HostCliStderr ([string]$err.Result)
+  $r.ErrorLines = @(([string]$err.Result) -split '\r?\n' | ForEach-Object { Format-HostCliStderr $_ })
   return $r
 }
 
@@ -697,6 +699,7 @@ function Get-CreateFailureWhy {
 # in the reason, which the log and a machine read.
 function Stop-CreateFailure {
   param($Run)
+  $detail = ''
   $lines = @($Run.Lines) + @($Run.ErrorText) | Where-Object { $_ }
   $text = $lines -join "`n"
   $why = Get-CreateFailureWhy $text
@@ -734,8 +737,13 @@ function Stop-CreateFailure {
     'network'  { $what = "Couldn't reach tracebloc to register this machine"
                  $next = "Check this machine's connection and proxy, then run the installer again:" }
   }
+  # The CLI's own reason is shown when it is a sentence, never an address or a code.
+  if ($why -eq 'other') {
+    $detail = @($Run.ErrorLines | Where-Object { $_ -match "^(Error:|$([char]0x2716)) (.+)" } | ForEach-Object { $Matches[2] } |
+      Where-Object { $_ -cnotmatch 'https?://|HTTP [0-9]|[{}<>]|[a-z]_[a-z]' })[0]
+  }
   $said = ''; if ($text) { $said = ": $(Format-HostCliStderr $text)" }
-  Stop-Setup -What $what -Next $next -Command $cmd -Reason "The tracebloc CLI could not register this machine (client create $code)$said"
+  Stop-Setup -What $what -Detail $detail -Next $next -Command $cmd -Reason "The tracebloc CLI could not register this machine (client create $code)$said"
 }
 
 # The account steps on the host CLI, provision.sh's: sign in (the device flow), ask

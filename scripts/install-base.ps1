@@ -60,12 +60,14 @@ function Format-HostLogPath {
 }
 
 # Stop-Setup: ends the run with what a person reads. -What is the ✖ line, -Next what to
-# do, -Command the command under it (the install command unless given; none when '').
+# do, -Command the command under it (the install command unless given; none when ''),
+# -Detail a line under the ✖ one.
 # The message, -Reason, is the whole of it, which the log and a machine read.
 function Stop-Setup {
-  param([Parameter(Mandatory)][string]$Reason, [string]$What, [string]$Next, [AllowEmptyString()][string]$Command)
+  param([Parameter(Mandatory)][string]$Reason, [string]$What, [string]$Detail, [string]$Next, [AllowEmptyString()][string]$Command)
   $e = New-Object System.Management.Automation.RuntimeException $Reason
   if ($What) { $e.Data['TbWhat'] = $What }
+  if ($Detail) { $e.Data['TbDetail'] = $Detail }
   if ($Next) { $e.Data['TbNext'] = $Next }
   if ($PSBoundParameters.ContainsKey('Command')) { $e.Data['TbCommand'] = $Command }
   throw $e
@@ -104,6 +106,7 @@ function Write-SetupStopped {
   if ($data.Contains('TbNext')) { $end.Next = [string]$data['TbNext'] }
   if ($data.Contains('TbCommand')) { $end.Command = [string]$data['TbCommand'] }
   Err $what
+  if ($data.Contains('TbDetail')) { Write-Host "    $($data['TbDetail'])" }
   Write-SetupEnd @end
 }
 

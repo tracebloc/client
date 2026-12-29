@@ -1214,7 +1214,8 @@ function Remove-InstallerTemp {
 function Get-BootstrapConsole {
   $redirected = $true
   try { $redirected = [Console]::IsOutputRedirected } catch { $null = $_ }
-  return @{ Args = @([Environment]::GetCommandLineArgs()); Redirected = $redirected; Ci = [bool]$env:CI }
+  return @{ Args = @([Environment]::GetCommandLineArgs()); Redirected = $redirected; Ci = [bool]$env:CI
+            ShellStays = ($env:TRACEBLOC_SHELL_STAYS -eq '1') }
 }
 
 # Does the shell go on after this script? Yes at a prompt someone opened; no when it was
@@ -1230,13 +1231,12 @@ function Test-ShellOutlivesScript {
   return $true
 }
 
-# How a run ends: 'exit' at once with nobody there; 'hold' a success for up to a minute;
-# a failure stays until it is read, back at the person's own prompt ('return') or, in a
-# window that ends with this script, until a key is pressed ('wait').
+# How a run ends. 'exit' at once: nobody is there to read it, or tracebloc.io/i.ps1 goes
+# back to the person's prompt itself (TRACEBLOC_SHELL_STAYS). 'return': to their own
+# prompt. 'wait': for a key, however long, in a window that ends with this script.
 function Get-BootstrapEnding {
-  param([int]$Code, [bool]$CanPrompt, [hashtable]$Console)
-  if (-not $CanPrompt) { return 'exit' }
-  if ($Code -eq 0) { return 'hold' }
+  param([bool]$CanPrompt, [hashtable]$Console)
+  if (-not $CanPrompt -or $Console.ShellStays) { return 'exit' }
   if ($Console.Redirected -or $Console.Ci -or (@($Console.Args) -match '^[-/]noni')) { return 'exit' }
   if (Test-ShellOutlivesScript -ShellArgs $Console.Args) { return 'return' }
   return 'wait'
@@ -1245,22 +1245,20 @@ function Get-BootstrapEnding {
 # A host that cannot report keystrokes (ISE, a redirected console) throws on KeyAvailable:
 # caught, and nothing is waited for.
 function Complete-Bootstrap {
-  param([int]$Code, [int]$HoldSec = 60)
+  param([int]$Code)
   # On the $CommonStop path its helper never loaded: the same question, asked inline.
   try { $canPrompt = if ($script:CommonStop) { [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } else { Test-BootstrapCanPrompt } } catch { $canPrompt = $false }
-  $ending = Get-BootstrapEnding -Code $Code -CanPrompt $canPrompt -Console (Get-BootstrapConsole)
+  $ending = Get-BootstrapEnding -CanPrompt $canPrompt -Console (Get-BootstrapConsole)
   if ($ending -eq 'return') { $global:LASTEXITCODE = $Code; return }
-  if ($ending -ne 'exit') {
+  if ($ending -eq 'wait') {
     try {
-      $orIn = if ($ending -eq 'hold') { " (or in ${HoldSec}s)" } else { '' }
       Write-Host ""
-      Write-Host "  This window closes when you press a key${orIn}." -ForegroundColor DarkGray
-      $deadline = (Get-Date).AddSeconds($HoldSec)
+      Write-Host "  This window closes when you press a key." -ForegroundColor DarkGray
       # Drain first: a key tapped during the install is still queued, and would end the
       # wait before it began.
       while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
-      while (-not [Console]::KeyAvailable -and ($ending -eq 'wait' -or (Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 200 }
-      if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
+      while (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 200 }
+      [void][Console]::ReadKey($true)
     } catch {}
   }
   exit $Code
@@ -1296,7 +1294,7 @@ if (-not $env:TRACEBLOC_PESTER) {
     # this script runs as a child `pwsh` and `exit` closes no window at all -- and
     # where [Environment]::UserInteractive is hardcoded $true on non-Windows .NET,
     # so Test-BootstrapCanPrompt would say "yes" and stall an instant, zero-cost
-    # bail-out for 60s. There is no window to lose here; holding only wastes time.
+    # bail-out on a key. There is no window to lose here; holding only wastes time.
     exit 1
   }
   # TLS 1.2 floor — Windows PowerShell 5.1 otherwise negotiates down to TLS 1.0.

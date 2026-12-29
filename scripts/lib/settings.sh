@@ -437,7 +437,7 @@ _tb_home_path() {
 # as TB_ above), and the names only a bootstrap reads: the curl-pipe install.sh
 # fetches install-k8s.sh and the libs without itself, so install.sh's own knobs
 # are listed here (installer-unknown-settings.bats holds the list to install.sh).
-TB_WINDOWS_ONLY_SETTINGS="TRACEBLOC_BRANCH TRACEBLOC_CLI_INSTALL_SHA256 TRACEBLOC_CLI_VERSION TRACEBLOC_DOCTOR_TIMEOUT TRACEBLOC_HOST_LOG TRACEBLOC_INSTALL_PREFIX TRACEBLOC_PESTER TRACEBLOC_REF TRACEBLOC_SOURCE_REPO TRACEBLOC_SOURCE_URL"
+TB_WINDOWS_ONLY_SETTINGS="TRACEBLOC_BRANCH TRACEBLOC_CLI_INSTALL_SHA256 TRACEBLOC_CLI_VERSION TRACEBLOC_DOCTOR_TIMEOUT TRACEBLOC_HOST_LOG TRACEBLOC_INSTALL_PREFIX TRACEBLOC_PESTER TRACEBLOC_REF TRACEBLOC_SHELL_STAYS TRACEBLOC_SOURCE_REPO TRACEBLOC_SOURCE_URL"
 # tb_known_setting_names -- one TRACEBLOC_ name per line, sorted, that this installer knows.
 tb_known_setting_names() {
   local dir _legacy
