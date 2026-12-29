@@ -1032,8 +1032,8 @@ function Invoke-WslInstall {
   # A stage no mapping knows (section 5) is refused before anything reads it.
   Assert-HostStageKnown
   Confirm-CoreDir -CoreDir $CoreDir
-  # A client ID with no password: its password is asked for at this console, and the
-  # pair checked, before anything is written (section 5).
+  Assert-HostSize -CoreDir $CoreDir
+  # A client ID with no password: asked for here, and the pair checked (section 5).
   Read-HostPresetPassword -CoreDir $CoreDir
   # The operator's preset pair (section 5): half a pair, or a value with a line
   # break, is refused before anything is written.

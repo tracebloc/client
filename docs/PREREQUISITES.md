@@ -32,7 +32,7 @@ On Linux the installer sets up **native k3s**: Kubernetes runs on the machine it
   - a k3s drop-in that puts it back in the kernel before every k3s start, `/etc/systemd/system/k3s.service.d/tracebloc-apparmor-runc.conf`;
   - on a machine with apt, an apt hook that puts it back in the kernel after every package update, `/etc/apt/apt.conf.d/99tracebloc-apparmor-runc`.
 
-kubectl comes with k3s. The installer installs no Docker and no k3d. k3s lives in `/usr/local/bin/k3s`, `/etc/rancher/k3s` and `/var/lib/rancher/k3s`, and runs as the `k3s` service. `tracebloc delete` removes them.
+kubectl comes with k3s. The installer installs no Docker and no k3d. k3s lives in `/usr/local/bin/k3s`, `/etc/rancher/k3s` and `/var/lib/rancher/k3s`, and runs as the `k3s` service. On Linux: k3s stays, because other apps may run on it. `tracebloc delete` prints the commands that remove it.
 
 **An NVIDIA GPU.** GPU training needs NVIDIA driver R580 or newer (CUDA 13). With an older driver the installer sets the machine up in CPU mode. To use the GPU, update the driver, reboot, and run the installer again. On Ubuntu, this command updates it:
 
@@ -111,7 +111,7 @@ On a Mac with Apple silicon and macOS 26 or later, the installer sets up **k3s i
 | Processor | Apple silicon (M1 or later). The installer stops on an Intel Mac. |
 | macOS | 26 or later. The installer stops on an older version. |
 | Administrator rights | None. |
-| Memory | 16 GB recommended. The node is a VM that holds part of the Mac's memory while it runs: 6 GB of an 8 GB Mac, 10 GB of a 16 GB Mac, 12 GB of a 24 GB Mac, and 16 GB of a Mac with 32 GB or more. 10 GB fits the smallest training run. On a smaller Mac, the installer stops before it creates the node if a training run would not fit beside the platform. |
+| Memory | 16 GB recommended. The node is a VM that holds part of the Mac's memory while it runs: 6 GB of an 8 GB Mac, 10 GB of a 16 GB Mac, 12 GB of a 24 GB Mac, and 16 GB of a Mac with 32 GB or more. 10 GB fits the smallest training run. On a smaller Mac, the installer stops before it creates the node if a training run would not fit beside the platform. A new install stops at its first check, before anything is installed. |
 | Disk | At least 10 GB free, and 20 GB recommended, on the disk that holds `~/Library/Application Support/tracebloc/container`, where the node's images and its volume are kept. The installer stops below 10 GB. The volume grows as data is written, up to 64 GB. The installer checks the disk that holds your job data too. |
 | CPU | 2 cores, 4 recommended. The node gets all but one of them. |
 | Network | Outbound HTTPS (port 443) to the hosts below |
@@ -202,9 +202,9 @@ On Windows, the installer sets up **k3s in tracebloc's own WSL distro**. This is
 | Processor | 64-bit `amd64` (x64): tracebloc's distro image is built for it |
 | WSL | 2.5 or later. If it is missing or older, an administrator turns it on once (see below). |
 | Administrator rights | Once, for that step. Everything after it runs as the signed-in user, and the installer refuses to run as the SYSTEM account. |
-| Memory | At least 8 GB in WSL's VM: the installer warns below that, because a smaller VM cannot fit one training run beside the tracebloc platform. 10 GB in the VM fits the smallest training run, and 16 GB is recommended. WSL gives its VM half of the machine's memory by default; `memory=` under `[wsl2]` in `%UserProfile%\.wslconfig`, WSL's own setting, changes that. When a `memory=` set there leaves Windows too little memory, the installer warns, says how much is left, and goes on: lower the value, then run `wsl --shutdown`. |
+| Memory | At least 8 GB in WSL's VM: the installer warns below that, because a smaller VM cannot fit one training run beside the tracebloc platform. 10 GB in the VM fits the smallest training run, and 16 GB is recommended. WSL gives its VM half of the machine's memory by default; `memory=` under `[wsl2]` in `%UserProfile%\.wslconfig`, WSL's own setting, changes that. When a `memory=` set there leaves Windows too little memory, the installer warns, says how much is left, and goes on: lower the value, then run `wsl --shutdown`. On a new install, the installer stops, before anything is downloaded, if no training run would fit in the VM. |
 | Disk | At least 32 GB free on the drive that holds the distro. The distro's disk is capped at what is free there, less 20 GB that is left to Windows. The installer stops, before it changes anything, if that leaves less than 12 GB for the distro, as its file system cannot be shrunk much below that. |
-| CPU | 2 cores, 4 recommended |
+| CPU | At least 3 cores: the installer stops below that. 4 recommended |
 | Network | Outbound HTTPS (port 443) to the hosts below |
 
 **The one administrator step.** When WSL 2.5 or later is missing, the installer stops and says: "Ask your IT team to run this once in an administrator PowerShell, then restart Windows if it asks:"

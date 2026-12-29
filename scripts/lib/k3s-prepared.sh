@@ -288,6 +288,7 @@ _native_k3s_prepare_host() {
   INSTALL_TIER=2
   # shellcheck disable=SC2034  # consumed cross-file by diagnose.sh
   INSTALL_TIER_REASON="native-k3s"
+  if declare -F stop_if_too_small >/dev/null 2>&1; then stop_if_too_small; fi
   # USER's own files are read as USER, so the password comes first; the k3d check
   # runs before step a writes anything.
   preflight_sudo "set up k3s for ${user}"

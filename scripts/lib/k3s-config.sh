@@ -27,7 +27,7 @@
 # given none (util.Random(16)): 16 random bytes in hex.
 TB_K3S_TOKEN_RE='^[0-9a-f]{32}$'
 # What a k3s that cannot be repaired in place needs, said by every refusal that ends there.
-TB_K3S_REINSTALL='run "tracebloc delete" (it removes k3s and its data), then install again'
+TB_K3S_REINSTALL='run "tracebloc delete" and the commands it prints to remove k3s and its data, then install again'
 
 # _native_k3s_pin_token -- the join token in TB_K3S_TOKEN_PATH (root, 0600) before
 # config.yaml names it; the caller made its directory. As root, through tb_root.

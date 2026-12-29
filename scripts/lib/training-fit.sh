@@ -924,6 +924,19 @@ _print_fit_lines() {   # $1 = printer: hint (on screen) or log (log file only); 
   return 0
 }
 
+# _fit_refusal_machine_lines HEADLINE LINES -- a refusal's arithmetic, for machines and
+# the log (e2e reads its grammar); a person reads one ✖ line and what to do about it.
+_fit_refusal_machine_lines() {
+  # The addons k3s schedules beside the platform are part
+  # of what the node must hold, so they are part of what the remedy asks for.
+  local _rf _rf_mem=0 _rf_cpu=0
+  _rf="$(_system_requests_floor)"
+  if [[ -n "$_rf" ]]; then read -r _rf_mem _rf_cpu <<< "$_rf"; fi
+  tb_machine_lines warn "$1"
+  tb_machine_lines _print_fit_lines hint "$2"
+  tb_machine_lines hint "  The secure environment needs ~$(( (_TB_CP_FOOTPRINT_MEM_BYTES + _rf_mem + _TB_ENVELOPE_FLOOR_MEM_BYTES) / 1024 / 1024 )) MiB and $(( _TB_CP_FOOTPRINT_CPU_MILLI + _rf_cpu + _TB_ENVELOPE_FLOOR_CPU_MILLI )) m free on one node for the smallest run. To install anyway, set TRACEBLOC_TRAINING_RESOURCES=cpu=N,memory=MGi yourself."
+}
+
 # The refusal, worded ONCE for both places it can fire: the fit
 # after values generation and the estimate before the cluster is created. Same
 # arithmetic lines, same remedy, same TRACEBLOC_TRAINING_RESOURCES way out -- so
@@ -931,16 +944,7 @@ _print_fit_lines() {   # $1 = printer: hint (on screen) or log (log file only); 
 # $1 = the headline, $2 = the lines to print, $3 = the closing error,
 # $4 = the cause (_TB_FIT_CAUSE), which picks the ✖ line and the remedy.
 _print_fit_refusal() {
-  # The addons k3s schedules beside the platform are part
-  # of what the node must hold, so they are part of what the remedy asks for.
-  local _rf _rf_mem=0 _rf_cpu=0
-  _rf="$(_system_requests_floor)"
-  if [[ -n "$_rf" ]]; then read -r _rf_mem _rf_cpu <<< "$_rf"; fi
-  # The arithmetic is for machines and the log (e2e reads its grammar); a person
-  # reads one ✖ line and, in the end block, what to do about its cause.
-  tb_machine_lines warn "$1"
-  tb_machine_lines _print_fit_lines hint "$2"
-  tb_machine_lines hint "  The secure environment needs ~$(( (_TB_CP_FOOTPRINT_MEM_BYTES + _rf_mem + _TB_ENVELOPE_FLOOR_MEM_BYTES) / 1024 / 1024 )) MiB and $(( _TB_CP_FOOTPRINT_CPU_MILLI + _rf_cpu + _TB_ENVELOPE_FLOOR_CPU_MILLI )) m free on one node for the smallest run. To install anyway, set TRACEBLOC_TRAINING_RESOURCES=cpu=N,memory=MGi yourself."
+  _fit_refusal_machine_lines "$1" "$2"
   case "${4:-}" in
     memory)
       # The figure preflight's memory gate names (_pf_machine_need_gb).
@@ -1364,4 +1368,78 @@ _precreate_fit_gate() {
     *)       log "pre-create fit estimate skipped: ${_TB_PRECREATE_LINES}" ;;
   esac
   return 0
+}
+
+# What install-wsl-ready.ps1's Assert-HostSize reads from the verified core, held to the
+# rule by precreate-fit.bats. The first is the least WSL memory a training fits in, as
+# CORES:MIB rows (the row for the most cores the VM has; under the first row, too few
+# cores). The others are the memory a PC needs (_pf_machine_need_gb) and WSL's share.
+_TB_WINDOWS_LEAST_WSL="3:5580 9:5964"
+_TB_WINDOWS_PC_GB=10
+_TB_WINDOWS_WSL_GB=8
+
+# _machine_is_new -- nothing of tracebloc's runs on this machine yet, read with no
+# privileges. Never in tracebloc's WSL distro, whose memory is only WSL's share of the PC.
+_machine_is_new() {
+  local dir
+  if _pf_on_mac_node; then
+    dir="$(_mac_ct_node_dir 2>/dev/null)" || return 1
+    [[ ! -e "${dir}/run-args" ]]
+    return
+  fi
+  [[ "${OS:-}" == Linux && "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == k3s ]] || return 1
+  ! tb_in_wsl_distro && ! _native_k3s_files_here
+}
+
+# _least_cores RUNTIME_KB CORES -- the first core count past CORES the fit does not
+# refuse for its CPU.
+_least_cores() {
+  local n="$2"
+  while [[ "$_TB_PRECREATE_VERDICT/$_TB_PRECREATE_CAUSE" == refused/cpu ]]; do
+    n=$(( n + 1 ))
+    _precreate_fit_estimate "$(( $1 * 1024 ))" "$(( n * 1000 ))"
+  done
+  printf '%s' "$n"
+}
+
+# _too_small_why CAUSE RUNTIME_KB RUNTIME_CORES -- what this machine has and what it
+# needs. No figure for the need where a setting puts it at or under what is here.
+_too_small_why() {
+  local cause="$1" kb="$2" cores="$3" has need noun=cores
+  if [[ "$cause" == cpu ]]; then
+    [[ "$cores" != 1 ]] || noun=core
+    printf 'It has %s CPU %s and needs at least %s.' "$cores" "$noun" "$(_least_cores "$kb" "$cores")"
+    return 0
+  fi
+  kb="$(_pf_host_mem_kb)"; need="$(_pf_machine_need_gb)"
+  if [[ "$need" == *.* ]]; then has="$(_pf_tenths_gb "$(( kb / 1024 ))" down)"; else has="$(_pf_display_gb_from_mib "$(( kb / 1024 ))")"; fi
+  if awk -v h="$has" -v n="$need" 'BEGIN { exit !(h + 0 < n + 0) }'; then
+    printf 'It has %s GB of memory and needs at least %s GB.' "$has" "$need"
+  else
+    printf 'It has %s GB of memory, too little for a training.' "$has"
+  fi
+}
+
+# stop_if_too_small -- step a's first check, before a password or a download: a new
+# install on a machine where step c would refuse to create the cluster (_precreate_fit_gate,
+# the same rule), or that native Linux's memory floor (_pf_memory) stops, ends here.
+stop_if_too_small() {
+  local kb cores host_kb cause="" why
+  _machine_is_new || return 0
+  kb="$(_pf_runtime_mem_kb)"; cores="$(_pf_runtime_ncpu)"; host_kb="$(_pf_host_mem_kb)"
+  [[ "$kb" =~ ^[1-9][0-9]*$ && "$cores" =~ ^[1-9][0-9]*$ && "$host_kb" =~ ^[1-9][0-9]*$ ]] || return 0
+  _precreate_fit_estimate "$(( kb * 1024 ))" "$(( cores * 1000 ))"
+  case "$_TB_PRECREATE_VERDICT" in
+    refused) cause="$_TB_PRECREATE_CAUSE" ;;
+    clear)   if [[ "$OS" == Linux ]] && (( host_kb / 1024 < $(_pf_vm_floor_mib) )); then cause=memory; fi ;;
+  esac
+  case "$cause" in memory|cpu) ;; *) return 0 ;; esac
+  _fit_refusal_machine_lines \
+    "This machine cannot schedule a training beside the platform, so nothing is installed:" "$_TB_PRECREATE_LINES"
+  why="$(_too_small_why "$cause" "$kb" "$cores") Nothing was installed."
+  _pf_os_summary_line
+  tb_fail_head "This machine is too small for tracebloc"
+  tb_fail_next "$why" ""
+  _TB_END_GAP=1
+  error_said "" "This machine is too small for tracebloc. ${why}"
 }

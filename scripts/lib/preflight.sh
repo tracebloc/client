@@ -1525,6 +1525,7 @@ run_preflight() {
     return 0
   fi
   PF_HARD_FAIL=0; PF_PERSON=(); PF_FAILED_FIELDS=""; PF_PERSON_HARD=0; PF_NEXTS=""; PF_NEXT_COVERS=0; PF_NEXT_CMD=""
+  if declare -F stop_if_too_small >/dev/null 2>&1; then stop_if_too_small; fi
   # Run the arch/CPU/RAM/disk checks in quiet-success mode: on the happy path they
   # print nothing and we collapse them into ONE summary line below. A check that
   # warns or fails says so in a person's line (_pf_person), printed under it; one

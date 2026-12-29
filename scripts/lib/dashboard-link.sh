@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  dashboard-link.sh — the end of an interactive install: open the dashboard
-#  as "this machine" with a one-time link, or print it to the terminal.
+#  as "this machine" with a one-time link, or say where to open it.
 # =============================================================================
 
 # ── Open the dashboard as "this machine" (the install link) ─────────────────
@@ -16,7 +16,10 @@
 #      whose fragment carries a one-time ticket: five minutes, one use, and only
 #      for a signed-in user who may reach this client;
 #   3. open it: `open` on macOS, `xdg-open` on a Linux desktop, Start-Process
-#      through interop in WSL. With no browser to open it in, it is printed.
+#      through interop in WSL. A desktop whose browser does not open gets it printed.
+#
+# Over ssh or without a desktop there is no browser on this machine to mark, so no link
+# is asked for: the plain dashboard URL is printed, for a browser on any computer.
 #
 # THE LINK IS A BEARER CAPABILITY. It never reaches the install log, telemetry
 # or argv-visible curl flags: the password goes to curl on stdin, the token as a
@@ -95,7 +98,7 @@ _tb_untraced__dashboard_link_credential() {
 _dashboard_link_open() {
   local url="$1" ps="" fallback
   _dashboard_link_url_ok "$url" || return 1
-  ! tb_over_ssh || return 1
+  _dashboard_link_desktop || return 1
   if declare -F _probe_wsl >/dev/null 2>&1 && _probe_wsl; then
     # The browser is the Windows host's. The URL is validated above, so it
     # carries no quote to break out of the single-quoted PowerShell string.
@@ -116,8 +119,8 @@ _dashboard_link_open() {
       open "$url" >/dev/null 2>&1 || return 1
       ;;
     Linux)
-      # A desktop session. XWayland sets DISPLAY on the common Wayland desktops
-      # too; with no DISPLAY the link is printed instead.
+      # XWayland sets DISPLAY on the common Wayland desktops too; a desktop session
+      # with none gets the link printed instead.
       [[ -n "${DISPLAY:-}" ]] || return 1
       has xdg-open || return 1
       _bounded 15 xdg-open "$url" >/dev/null 2>&1 || return 1
@@ -125,6 +128,14 @@ _dashboard_link_open() {
     *) return 1 ;;
   esac
   return 0
+}
+
+# _dashboard_link_desktop -- a browser on this machine is in front of whoever runs the
+# install: not over ssh, and a Mac, Windows (through WSL) or a Linux desktop session.
+_dashboard_link_desktop() {
+  ! tb_over_ssh || return 1
+  if declare -F _probe_wsl >/dev/null 2>&1 && _probe_wsl; then return 0; fi
+  [[ "${OS:-$(uname -s)}" == Darwin || -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]
 }
 
 # _dashboard_link_interactive -- a person is at this install: a terminal that can
@@ -139,16 +150,21 @@ _dashboard_link_interactive() {
 
 # open_dashboard_link -- before the summary of a connected install: opens the
 # dashboard, and says so to the summary (_TB_DASHBOARD_OPENED, its first next step),
-# or keeps a link with no browser to open it in for print_dashboard_link. Prints
-# nothing itself.
-_TB_DASHBOARD_OPENED=""; _TB_DASHBOARD_LINK=""
+# or keeps what print_dashboard_link says instead: the link its browser did not open, or,
+# with no desktop here, that any computer's browser will do. Prints nothing itself.
+_TB_DASHBOARD_OPENED=""; _TB_DASHBOARD_LINK=""; _TB_DASHBOARD_ANYWHERE=""
 # open_dashboard_link runs with bash -x held off, the secret it holds out of the trace (output.sh);
 # _tb_untraced_open_dashboard_link below is the function itself.
 open_dashboard_link() { { _tb_trace_off; } 2>/dev/null; _tb_untraced_open_dashboard_link "$@"; local _tb_rc=$?; _tb_trace_on; return "$_tb_rc"; }
 _tb_untraced_open_dashboard_link() {
-  _TB_DASHBOARD_OPENED=""; _TB_DASHBOARD_LINK=""
+  _TB_DASHBOARD_OPENED=""; _TB_DASHBOARD_LINK=""; _TB_DASHBOARD_ANYWHERE=""
   [[ "${TRACEBLOC_CLIENT_STATE:-}" == "connected" ]] || return 0
   _dashboard_link_interactive || return 0
+  if ! _dashboard_link_desktop; then
+    log "Dashboard link: none asked for; the install runs over ssh or without a desktop."
+    _TB_DASHBOARD_ANYWHERE=1
+    return 0
+  fi
   local cred id pw url
   cred="$(_dashboard_link_credential)"
   id="${cred%%$'\n'*}"; pw="${cred#*$'\n'}"
@@ -163,14 +179,19 @@ _tb_untraced_open_dashboard_link() {
     _TB_DASHBOARD_OPENED=1
     return 0
   fi
-  log "Dashboard link: no browser to open it in; printed to the terminal only."
+  log "Dashboard link: the browser did not open; printed to the terminal only."
   _TB_DASHBOARD_LINK="$url"
   return 0
 }
 
-# print_dashboard_link -- after the summary: the link open_dashboard_link had no
-# browser to open in, to the terminal only (never the log; it signs in once).
+# print_dashboard_link -- after the summary: where to open the dashboard from, or the link
+# no browser opened, to the terminal only (never the log; it signs in once).
 print_dashboard_link() {
+  if [[ -n "${_TB_DASHBOARD_ANYWHERE:-}" ]]; then
+    printf '  Open your dashboard on any computer: %s\n\n' "$(_dashboard_url)"
+    _TB_DASHBOARD_ANYWHERE=""
+    return 0
+  fi
   [[ -n "${_TB_DASHBOARD_LINK:-}" ]] || return 0
   {
     printf '  Open your dashboard in a browser on this machine.\n'

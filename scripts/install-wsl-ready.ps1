@@ -581,30 +581,36 @@ function Assert-WslNetworkingNat {
   }
 }
 
-# WSL's memory cap, from memory= in the [wsl2] section of the user's own .wslconfig,
-# read as Assert-WslNetworkingNat reads networkingMode. Bytes, or $null: no file, no
-# key, or a value this cannot read (logged), all of which leave WSL's default, half
-# the machine's memory, which leaves Windows the other half.
-function Get-WslMemoryCap {
-  param([string]$Path = (Join-Path $env:USERPROFILE '.wslconfig'))
+# KEY's value under [wsl2] in the user's own .wslconfig, read as Assert-WslNetworkingNat
+# reads networkingMode; the last one wins. $null: no file, no key, or a file that can't
+# be read (logged).
+function Get-WslConfigValue {
+  param([string]$Key, [string]$Path = (Join-Path $env:USERPROFILE '.wslconfig'))
   if (-not (Test-Path -LiteralPath $Path)) { return $null }
-  try { $text = [System.IO.File]::ReadAllText($Path) } catch { Log "Memory: could not read $Path ($($_.Exception.Message))."; return $null }
+  try { $text = [System.IO.File]::ReadAllText($Path) } catch { Log "WSL settings: could not read $Path ($($_.Exception.Message))."; return $null }
   $section = ''
-  $cap = $null
+  $value = $null
   foreach ($raw in ($text -split "`r?`n")) {
     $line = $raw.Trim()
     if (-not $line -or $line.StartsWith('#') -or $line.StartsWith(';')) { continue }
     if ($line -match '^\[([^\]]*)\]\s*([#;].*)?$') { $section = $Matches[1].Trim(); continue }
     $eq = $line.IndexOf('=')
     if ($section -ine 'wsl2' -or $eq -lt 0) { continue }
-    if ($line.Substring(0, $eq).Trim() -ine 'memory') { continue }
-    $value = $line.Substring($eq + 1).Trim().Trim('"')
-    # WSL reads a bare number as bytes.
-    if ($value -notmatch '^(\d+(\.\d+)?)\s*(([KMGT])B?|B)?$') { Log "Memory: memory=$value in $Path is not a size this reads."; $cap = $null; continue }
-    $unit = switch ("$($Matches[4])") { 'K' { 1KB } 'M' { 1MB } 'G' { 1GB } 'T' { 1TB } default { 1 } }
-    try { $cap = [long]([double]$Matches[1] * $unit) } catch { Log "Memory: memory=$value in $Path is too large to read."; $cap = $null; continue }
+    if ($line.Substring(0, $eq).Trim() -ieq $Key) { $value = $line.Substring($eq + 1).Trim().Trim('"') }
   }
-  return $cap
+  return $value
+}
+
+# WSL's memory cap, from memory= there. Bytes, or $null: none, or a value this cannot
+# read (logged), which leave WSL's default, half the machine's memory.
+function Get-WslMemoryCap {
+  param([string]$Path = (Join-Path $env:USERPROFILE '.wslconfig'))
+  $value = Get-WslConfigValue -Key 'memory' -Path $Path
+  if ($null -eq $value) { return $null }
+  # WSL reads a bare number as bytes.
+  if ($value -notmatch '^(\d+(\.\d+)?)\s*(([KMGT])B?|B)?$') { Log "Memory: memory=$value in $Path is not a size this reads."; return $null }
+  $unit = switch ("$($Matches[4])") { 'K' { 1KB } 'M' { 1MB } 'G' { 1GB } 'T' { 1TB } default { 1 } }
+  try { return [long]([double]$Matches[1] * $unit) } catch { Log "Memory: memory=$value in $Path is too large to read."; return $null }
 }
 
 # This machine's memory, in bytes: its total and what is available now. $null when
@@ -645,4 +651,58 @@ function Write-WslMemoryCapWarning {
   Hint 'Lower memory= under [wsl2] in ~\.wslconfig, then run'
   Hint 'this (it stops every WSL distro):'
   Hint '  wsl --shutdown'
+}
+
+# This machine's CPU cores as Windows counts them, which is what WSL gives its VM.
+function Get-HostCpuCount { return [Environment]::ProcessorCount }
+
+# The sizes the verified core's rule sets for Windows (lib/training-fit.sh): the least WSL
+# memory a training fits in, by CPU cores, and what a PC and WSL's share of it need. Read
+# there, never restated here. $null, logged, when they can't be read: the core still judges.
+function Get-CoreSizeNeed {
+  param([string]$CoreDir)
+  $file = Join-Path (Join-Path $CoreDir 'lib') 'training-fit.sh'
+  $text = @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue) -join "`n"
+  $read = [regex]::Match($text, '(?m)^_TB_WINDOWS_LEAST_WSL="([0-9]+:[0-9]+(?: [0-9]+:[0-9]+)*)"\n_TB_WINDOWS_PC_GB=([0-9]+)\n_TB_WINDOWS_WSL_GB=([0-9]+)$')
+  if (-not $read.Success) { Log "Size: could not read what a training needs from $file."; return $null }
+  $rows = @($read.Groups[1].Value -split ' ' | ForEach-Object { $c, $m = $_ -split ':'; [pscustomobject]@{ Cores = [int]$c; Bytes = [long]$m * 1MB } })
+  return [pscustomobject]@{ Rows = $rows; PcGb = [int]$read.Groups[2].Value; WslGb = [int]$read.Groups[3].Value }
+}
+
+# A PC no training fits on stops here, before a password or a download, where the core in
+# the distro would refuse to create the cluster (_precreate_fit_gate). A PC that is large
+# enough but gives WSL too little is told which setting to change. A PC that already has
+# the distro, a size the user set, and a size Windows won't say go on.
+function Assert-HostSize {
+  param([string]$CoreDir)
+  if ($env:TRACEBLOC_TRAINING_RESOURCES) { return }
+  $need = Get-CoreSizeNeed -CoreDir $CoreDir
+  $mem = Get-HostMemory
+  $pcCores = Get-HostCpuCount
+  if ($null -eq $need -or $null -eq $mem -or $mem.TotalBytes -le 0 -or $pcCores -le 0) { return }
+  $cores = $pcCores
+  $set = Get-WslConfigValue -Key 'processors'
+  if ($set -match '^[1-9][0-9]{0,4}$') { $cores = [math]::Min($pcCores, [int]$set) }
+  $wsl = Get-WslMemoryCap
+  if ($null -eq $wsl) { $wsl = [long]($mem.TotalBytes / 2) }
+  $wsl = [math]::Min($wsl, $mem.TotalBytes)
+  $leastCores = $need.Rows[0].Cores
+  $least = @($need.Rows | Where-Object { $_.Cores -le [math]::Max($cores, $leastCores) })[-1].Bytes
+  Log "Size: $pcCores CPU cores and $($mem.TotalBytes) bytes of memory; WSL gets $cores and $wsl. A training needs $leastCores and $least."
+  if ($cores -ge $leastCores -and $wsl -ge $least) { return }
+  $distro = Get-WslDistroRegistration
+  if ($distro.State -ne 'absent' -and $distro.Why -notlike 'did not start*') { return }
+  # Windows reports a little less than what is fitted, so round to the nearest GB.
+  $pcGb = [math]::Round($mem.TotalBytes / 1GB)
+  $why = ''
+  if ($pcCores -lt $leastCores) { $why = "It has $pcCores CPU $(if ($pcCores -eq 1) { 'core' } else { 'cores' }) and needs at least $leastCores." }
+  elseif ($wsl -lt $least -and $pcGb -lt $need.PcGb) { $why = "It has $pcGb GB of memory and needs at least $($need.PcGb) GB." }
+  if ($why) {
+    Stop-Setup -What 'This machine is too small for tracebloc' -Next "$why Nothing was installed." -Command '' -Reason "This machine is too small for tracebloc. $why Nothing was installed."
+  }
+  $then = 'run wsl --shutdown (it stops every WSL distro), then run the installer again:'
+  if ($cores -lt $leastCores) {
+    Stop-Setup -What "WSL gets $cores CPU $(if ($cores -eq 1) { 'core' } else { 'cores' }) $Dot tracebloc needs $leastCores" -Next "Set processors=$leastCores or more under [wsl2] in ~\.wslconfig, $then" -Reason "Your WSL settings give WSL $cores of this machine's $pcCores CPU cores, and a training needs at least $leastCores. Nothing was installed. Set processors=$leastCores or more in the [wsl2] section of your .wslconfig, then $then"
+  }
+  Stop-Setup -What "WSL gets $(Format-MemorySize $wsl) of this machine's $pcGb GB of memory $Dot tracebloc needs $($need.WslGb) GB" -Next "Set memory=$($need.WslGb)GB under [wsl2] in ~\.wslconfig, $then" -Reason "WSL gets $wsl bytes of this machine's memory, and a training needs at least $least. Nothing was installed. Set memory=$($need.WslGb)GB in the [wsl2] section of your .wslconfig, then $then"
 }

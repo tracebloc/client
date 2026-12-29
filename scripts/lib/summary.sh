@@ -501,6 +501,14 @@ _reboot_note() {
   fi
 }
 
+# _restart_login_line -- on a Mac or a Windows PC tracebloc starts when its user logs in,
+# never at boot, so the end screen says so. A Linux machine's k3s service starts at boot.
+_restart_login_line() {
+  [[ "$OS" == "Darwin" ]] || tb_in_wsl_distro || return 0
+  echo "  After a restart, log in to this computer. tracebloc then starts by itself."
+  echo ""
+}
+
 # _summary_kubeconfig_hint -- the merged kubeconfig a native k3s user must name, with
 # $HOME as ~ for them to type, or NO OUTPUT when there is none. Native k3s links
 # kubectl to k3s, and with no KUBECONFIG that kubectl reads k3s's own k3s.yaml
@@ -909,7 +917,7 @@ _summary_connected() {
   else
     echo -e "  ${TB_HEADING}What's next?${RESET}"
     echo ""
-    # Opened already (open_dashboard_link), or for the person to open (no browser here).
+    # Opened already (open_dashboard_link), or for the person to open.
     if [[ -n "${_TB_DASHBOARD_OPENED:-}" ]]; then
       echo -e "  1. Your dashboard (opened in your browser)"
     else
@@ -941,6 +949,7 @@ _summary_connected() {
     echo -e "  Open a new terminal, then run ${TB_CMD}\`tracebloc\`${RESET} to manage your secure environment."
   fi
   echo ""
+  _restart_login_line
   kc="$(_summary_kubeconfig_lines)"
   if [[ -n "$kc" ]]; then tb_machine_lines printf '%s\n\n' "$kc"; fi
   tb_rule

@@ -579,9 +579,9 @@ _main_steps_d_to_f() {
   if declare -F _mac_ct_runner_after_install >/dev/null 2>&1; then _mac_ct_runner_after_install || true; fi
   # A connected, interactive install opens the dashboard with a one-time link
   # that marks the browser as on this machine (install-client-helm.sh), before the
-  # summary, whose first next step then says it is open; a link with no browser to
-  # open it in is printed after the summary. Neither fails the install; guarded for
-  # a stale bootstrap without them.
+  # summary, whose first next step then says it is open. Over ssh or without a desktop
+  # the line after the summary says where to open it. Neither fails the install; guarded
+  # for a stale bootstrap without them.
   if declare -F open_dashboard_link >/dev/null 2>&1; then
     open_dashboard_link || true
   fi
