@@ -1711,16 +1711,16 @@ images:
     # `pinnedImageLabels` entry. A check that fails keeps the watch red and
     # opens nothing (docs/SECURITY.md §4.1.1).
     #
-    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.42** — VERIFIED
-    # against ghcr.io 2026-12-29 by scripts/verify-ingestor-release.sh in the
+    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.46** — VERIFIED
+    # against ghcr.io 2026-12-30 by scripts/verify-ingestor-release.sh in the
     # digest-drift watch: a linux/amd64 + linux/arm64 OCI image index, the
-    # digest the `0.13` float, the `0.13.42` tag and the v0.13.42 GitHub Release
+    # digest the `0.13` float, the `0.13.46` tag and the v0.13.46 GitHub Release
     # name, with one version and revision label on both platforms; revision
-    # 9f8ceea, on main and named by refs/tags/v0.13.42; SLSA provenance and a
+    # 0df8d60, on main and named by refs/tags/v0.13.46; SLSA provenance and a
     # cosign keyless signature from data-ingestors' release-image.yml at
-    # refs/tags/v0.13.42. What the release changes is in its GitHub Release
+    # refs/tags/v0.13.46. What the release changes is in its GitHub Release
     # notes and in the pin PR, which the watch opened.
-    prodDigestServiceDb: "sha256:48d1e46a14b4ef93933f3bb0784cd4f584f11a116f818d9e763c85bbc373d735"
+    prodDigestServiceDb: "sha256:aa12f5ee1266973d0e4c918171fdb110ea7673fd3993e918449c5a5b4c0eda42"
 
     # -- What each chart-pinned ingestor image says about itself, keyed by its
     # digest. When the digest `tracebloc.ingestorDigest`
@@ -1749,8 +1749,8 @@ images:
     # disagrees with its image's labels, or when an entry names a digest no
     # chart pin uses. Moving a pin therefore means re-running the script.
     pinnedImageLabels:
-      "sha256:48d1e46a14b4ef93933f3bb0784cd4f584f11a116f818d9e763c85bbc373d735":
-        version: "0.13.42"
+      "sha256:aa12f5ee1266973d0e4c918171fdb110ea7673fd3993e918449c5a5b4c0eda42":
+        version: "0.13.46"
         capabilities: "ingest:v1,layout:4,multi_label_text_classification:fasta,object_detection:manifestless,option:example,tabular_classification:wide-table,tabular_regression:wide-table,task:causal_language_modeling,task:embeddings,task:image_classification,task:keypoint_detection,task:masked_language_modeling,task:multi_label_text_classification,task:object_detection,task:semantic_segmentation,task:sentence_pair_classification,task:seq2seq,task:tabular_classification,task:tabular_regression,task:text_classification,task:text_regression,task:time_series_classification,task:time_series_forecasting,task:time_to_event_prediction,task:token_classification,text_classification:fasta,text_regression:fasta,time_series_forecasting:named-time-column,token_classification:fasta"
 
     # -- Whether `prodDigestServiceDb` applies on this edge. Default true, which means
@@ -3135,7 +3135,8 @@ tbIngestPassword: ""
 # keyed on the resolved CLIENT_ENV. Set true/false to force one answer on this
 # edge regardless of environment. Mirrors narrowEdgeuser -- and LEFT NULL ON
 # PURPOSE for the same reason: a literal `false` here is an OPERATOR OVERRIDE
-# that wins over the map and makes it dead.
+# that wins over the map and makes it dead. Set `false` on an edge that pins an
+# ingestor older than data-ingestors v0.8.70 with images.ingestor.digest.
 ingestRunToken:
 
 # -- PER-ENVIRONMENT ROLLOUT for the gate above.
@@ -3153,10 +3154,9 @@ ingestRunToken:
 # prod: TRUE. Every prod edge spawns images.ingestor.prodDigestServiceDb, which
 # carries it, and backend main serves /ingest-token/.
 #
-# An edge upgraded with plain `--reuse-values` from a chart without these keys
-# has neither: the gate resolves off there, the shared-token behaviour it already
-# had, and the render does not fail. Use --reset-then-reuse-values (Helm >= 3.14)
-# to pick up this map.
+# An edge whose env has no entry here, or that was upgraded with plain
+# `--reuse-values` from a chart without these keys, resolves ON, unless its
+# pinned ingestor is labelled older than data-ingestors v0.8.70.
 ingestRunTokenByEnv:
   stg: true
   prod: true

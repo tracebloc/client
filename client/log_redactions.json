@@ -18,7 +18,8 @@
     "passing tests on both sides.",
     "",
     "Both consumers now DERIVE from this file:",
-    "  * controller.py compiles `redactions` into _LOG_REDACTIONS at import.",
+    "  * this repo's credential gate (tests/test_no_baked_credentials.py) reads",
+    "    the secret-bearing-assignment pattern with python re.",
     "  * the client chart vendors this file into the chart and GENERATES the",
     "    OTTL statements from it, so no hand port of a regex exists anywhere.",
     "",
@@ -33,10 +34,9 @@
   ],
   "replacement_syntax": [
     "RE2 / Go: a capture group is `$1`, which is what OpenTelemetry's OTTL",
-    "replace_pattern consumes verbatim. controller.py converts `$N` to `\\N`",
-    "for python's re.sub -- one mechanical conversion in one function, tested,",
-    "rather than a human retyping a regex. `${...}` named-group syntax is",
-    "REFUSED by that converter rather than mistranslated."
+    "replace_pattern consumes verbatim. A python replay converts `$N` to `\\N`",
+    "for re.sub (tests/test_log_redaction_contract.py does), one mechanical",
+    "conversion rather than a human retyping a regex."
   ],
   "pattern_syntax": [
     "The intersection of python `re` and Go RE2 that both engines read the same",
@@ -74,7 +74,7 @@
     {
       "id": "secret-bearing-assignment",
       "why": [
-        "Generic secret-bearing assignments (password / secret / *_key).",
+        "Generic secret-bearing assignments (password / secret / *_key / *_token / run credential).",
         "",
         "THE NAME MAY CARRY A PREFIX, which is what the leading [\\w.-]* is for.",
         "The earlier form anchored the keyword with \\b on each side, so it caught",
@@ -92,9 +92,20 @@
         "",
         "The optional opening quote matters for a related reason: without it",
         "SECRET_KEY='x9y8z7' fell out entirely, because the value class excludes",
-        "quotes and so matched nothing after the separator."
+        "quotes and so matched nothing after the separator.",
+        "",
+        "TOKEN AND THE RUN CREDENTIAL ARE NAMES HERE TOO: bearer-or-drf-token anchors",
+        "token with \\b, so TRACEBLOC_BACKEND_TOKEN= and every other *_TOKEN fell",
+        "through it, and X-Tracebloc-Run-Credential is a header no other rule names.",
+        "_token needs its underscore: a bare token is bearer-or-drf-token's, and",
+        "without it id-token: write (a workflow permission) and",
+        "automountServiceAccountToken: false read as credentials.",
+        "An optional quote BEFORE the separator catches a dict or JSON key",
+        "('MYSQL_PASSWORD': '...'); it sits in the kept group so the key's quote stays.",
+        "The cost is over-redaction of a non-secret value after such a name, e.g. a",
+        "boolean switch named *_TOKEN; the key name itself always survives."
       ],
-      "pattern": "(?i)\\b([\\w.-]*(?:password|passwd|pwd|secret[_-]?key|secret|api[_-]?key|access[_-]?key|client[_-]?secret))(\\s*[:=]\\s*)[\"']?[^\\s\"',;]+",
+      "pattern": "(?i)\\b([\\w.-]*(?:password|passwd|pwd|secret[_-]?key|secret|api[_-]?key|access[_-]?key|client[_-]?secret|_token|run[_-]?credential))([\"']?\\s*[:=]\\s*)[\"']?[^\\s\"',;]+",
       "replacement": "$1$2***REDACTED***"
     },
     {

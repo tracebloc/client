@@ -672,7 +672,8 @@ function Get-CoreSizeNeed {
 # A PC no training fits on stops here, before a password or a download, where the core in
 # the distro would refuse to create the cluster (_precreate_fit_gate). A PC that is large
 # enough but gives WSL too little is told which setting to change. A PC that already has
-# the distro, a size the user set, and a size Windows won't say go on.
+# the distro, a size the user set, and a size Windows won't say go on. WSL may not be set
+# up yet here, so a list that fails is a new PC's unless the distro's disk is there.
 function Assert-HostSize {
   param([string]$CoreDir)
   if ($env:TRACEBLOC_TRAINING_RESOURCES) { return }
@@ -691,7 +692,8 @@ function Assert-HostSize {
   Log "Size: $pcCores CPU cores and $($mem.TotalBytes) bytes of memory; WSL gets $cores and $wsl. A training needs $leastCores and $least."
   if ($cores -ge $leastCores -and $wsl -ge $least) { return }
   $distro = Get-WslDistroRegistration
-  if ($distro.State -ne 'absent' -and $distro.Why -notlike 'did not start*') { return }
+  if ($distro.State -ne 'absent' -and $distro.Why -notmatch '^(did not start|failed) ') { return }
+  if ($distro.ExitCode -ne 0 -and (Test-Path -LiteralPath (Join-Path (Get-WslImportDir) 'ext4.vhdx'))) { return }
   # Windows reports a little less than what is fitted, so round to the nearest GB.
   $pcGb = [math]::Round($mem.TotalBytes / 1GB)
   $why = ''

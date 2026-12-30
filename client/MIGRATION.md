@@ -2,6 +2,28 @@
 
 This guide explains how to migrate from the legacy per-platform charts (`aks/`, `bm/`, `eks/`, `oc/`) to the unified `client/` chart.
 
+## `ingestRunToken` is on unless you set it off
+
+**What changed.** A secure environment whose values carry no
+`ingestRunTokenByEnv` map, or no entry for its environment, now resolves
+`ingestRunToken` on: each ingestion run gets its own backend token, scoped to
+ingestion and valid for one run and 24 hours, instead of the secure
+environment's shared backend token. Before, such a secure environment resolved
+it off. That is mainly one upgraded with plain `--reuse-values` from a chart
+older than 1.9.198. An explicit `false`, in `ingestRunToken` or in the map,
+turns it off. It also stays off, when neither key says anything, on a secure
+environment whose pinned ingestor is labelled older than v0.8.70: plain
+`--reuse-values` keeps the old chart's pin, for example v0.8.65 from 1.9.197.
+
+**What you have to do: nothing,** unless you pin the ingestor yourself. Every
+ingestor this chart version pins supports the per-run token, as does every
+ingestor since data-ingestors v0.8.70.
+
+**If you pin an ingestor older than v0.8.70** with `images.ingestor.digest`,
+its backend calls fail under a per-run token. Before you upgrade, either
+remove the pin, so the chart's own ingestor runs, or set
+`ingestRunToken: false`.
+
 ## Usage events can follow your account's answer to usage reporting
 
 **What changed.** The installer now passes your account's answer to usage

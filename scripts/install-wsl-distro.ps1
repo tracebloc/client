@@ -784,22 +784,29 @@ function Get-WslDistroImage {
 # case.
 $WslImportTimeoutSec = 600
 
+# The code WSL can end "no installed distributions" with: an answer, not a failure.
+$WslNoDistroCode = 'WSL_E_DEFAULT_DISTRO_NOT_FOUND'
+
 # Whether `wsl --list --quiet` names DISTRO, read as Test-WslDistroRunning reads its
-# list: State 'registered' or 'absent', or 'unread' when wsl.exe did not start or did
-# not answer in time, with Why. Unread is never taken for absent: the import step
-# stops on it, as a disk in the import folder may then be the live distro's, and
-# nothing may be fetched on a guess. The exit code is not the answer:
-# what wsl.exe exits with on a machine with no distro at all is not measured, and the
-# list it printed is what it said.
+# list: State 'registered' or 'absent', or 'unread' when wsl.exe did not start, did
+# not answer in time, or failed with a WSL error code (Wsl/...), with Why. Unread is
+# never taken for absent: the import step stops on it, as a disk in the import folder
+# may then be the live distro's, and nothing may be fetched on a guess. The code, not
+# the words, which WSL translates, and not the exit code alone: with no distro at all
+# wsl.exe can exit -1 too. ExitCode is handed on, for the callers that find a disk.
 function Get-WslDistroRegistration {
   param([string]$Distro = $WslDistroName, [string]$FilePath = 'wsl.exe')
   $listed = Invoke-WslProbe -FilePath $FilePath -ArgumentList @('--list', '--quiet')
   if (-not $listed.Started) { return [pscustomobject]@{ State = 'unread'; Why = "did not start ($($listed.StartError))" } }
   if ($listed.TimedOut) { return [pscustomobject]@{ State = 'unread'; Why = "did not answer within $WslProbeTimeoutSec s" } }
   foreach ($name in ($listed.Output -replace "`0", '') -split "`r?`n") {
-    if ($name.Trim() -ceq $Distro) { return [pscustomobject]@{ State = 'registered'; Why = '' } }
+    if ($name.Trim() -ceq $Distro) { return [pscustomobject]@{ State = 'registered'; Why = ''; ExitCode = $listed.ExitCode } }
   }
-  return [pscustomobject]@{ State = 'absent'; Why = '' }
+  $code = [regex]::Match(("$($listed.Output)`n$($listed.ErrorOutput)" -replace "`0", ''), '(?<![\w/])Wsl/[\w/]+').Value
+  if ($listed.ExitCode -ne 0 -and $code -and ($code -split '/')[-1] -cne $WslNoDistroCode) {
+    return [pscustomobject]@{ State = 'unread'; Why = "failed (exit $($listed.ExitCode), $code)"; ExitCode = $listed.ExitCode }
+  }
+  return [pscustomobject]@{ State = 'absent'; Why = ''; ExitCode = $listed.ExitCode }
 }
 
 # Unregisters DISTRO after its disk step stopped the install, so that a re-run
@@ -848,6 +855,10 @@ function Import-WslDistro {
   }
   $vhdx = Join-Path $dir 'ext4.vhdx'
   if (Test-Path -LiteralPath $vhdx) {
+    # Only a list that exited 0 says the disk is nobody's: else it may be the live one.
+    if ($reg.ExitCode -ne 0) {
+      throw "A WSL disk is already at $vhdx, and wsl --list (exit $($reg.ExitCode)) named no WSL distro that uses it, so whether it is your live tracebloc environment cannot be told. Nothing was downloaded, imported or removed. Keep that folder: the disk may hold your database and datasets. Restart Windows, then run the install again; if it says this again, tell tracebloc support."
+    }
     throw "A WSL disk is already at $vhdx, but no WSL distro named $WslDistroName uses it, so nothing was imported over it. If nothing of yours is in that folder, delete the folder, then run the install again."
   }
   $cap = Get-WslDistroDiskCap -Path $dir

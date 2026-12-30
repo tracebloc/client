@@ -2328,30 +2328,34 @@ Usage: {{ include "tracebloc.ingestorDigest" . }}
   from the endpoint falls back to the shared token, any other failure fails the
   submit with 502.
 
-  Resolution, highest first -- identical to tracebloc.narrowEdgeuser:
+  Resolution, highest first:
     1. `ingestRunToken` -- an explicit operator override, true or false.
     2. `ingestRunTokenByEnv[<resolved CLIENT_ENV>]` -- the fleet default.
+    3. When neither says: on, unless the pinned ingestor is labelled older than
+       v0.8.70 (plain `--reuse-values` keeps the old chart's pin too).
 
   The token is BOUND to one ingestor, so the ingestor must read
-  TRACEBLOC_INGESTOR_ID / BACKEND_TOKEN_SCHEME. Every chart pin does; an
-  operator-set `images.ingestor.digest` must too.
+  TRACEBLOC_INGESTOR_ID / BACKEND_TOKEN_SCHEME: data-ingestors v0.8.70 and
+  later do, every chart pin included. An edge that pins an older ingestor with
+  `images.ingestor.digest` sets `ingestRunToken: false`.
 
-  NIL-SAFE BOTH WAYS. An edge upgraded with plain `--reuse-values` from a chart
-  that predates these keys has NEITHER of them: the override reads as unset and
-  the map as empty, so the gate resolves off -- the shared-token behaviour that
-  edge already had -- and the render never fails. The result is always a string,
-  "true" or empty, like every sibling gate; the template renders it as an
-  explicit "true" / "false" so the edge's posture is visible on the pod.
+  The render never fails on a missing key. The result is always a string, "true" or empty,
+  like every sibling gate; the template renders it as an explicit "true" /
+  "false" so the edge's posture is visible on the pod.
 */}}
 {{- define "tracebloc.ingestRunToken" -}}
-{{- $on := "" -}}
+{{- $on := "true" -}}
 {{- $override := (default dict .Values).ingestRunToken -}}
 {{- if not (kindIs "invalid" $override) -}}
-{{- if $override }}{{ $on = "true" }}{{ end -}}
+{{- if not $override }}{{ $on = "" }}{{ end -}}
 {{- else -}}
 {{- $env := include "tracebloc.clientEnv" . -}}
-{{- $byEnv := default dict .Values.ingestRunTokenByEnv -}}
-{{- if get $byEnv $env }}{{ $on = "true" }}{{ end -}}
+{{- $entry := get (default dict .Values.ingestRunTokenByEnv) $env -}}
+{{- if and (kindIs "bool" $entry) (not $entry) }}{{ $on = "" }}{{ end -}}
+{{- if not (kindIs "bool" $entry) -}}
+{{- $pinned := include "tracebloc.ingestorPinLabel" (dict "root" . "key" "version") -}}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $pinned) (semverCompare "<0.8.70" $pinned) }}{{ $on = "" }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- $on -}}
 {{- end }}
@@ -2361,7 +2365,7 @@ Usage: {{ include "tracebloc.ingestorDigest" . }}
   per run; jobs-manager forwards
   TRACEBLOC_PER_INGESTION_TABLES into every ingestion Job it spawns.
 
-  Resolution, highest first -- identical to tracebloc.ingestRunToken:
+  Resolution, highest first:
     1. `perIngestionTables` -- an explicit operator override, true or false.
     2. `perIngestionTablesByEnv[<resolved CLIENT_ENV>]` -- the fleet default
        (each fleet turns on once its ingestor is shown to carry
@@ -3673,7 +3677,9 @@ renders itself and only passes through (the GPU / SHM line and the lines after
 it: every such knob client-runtime's jobs-manager or pods-monitor reads
 TRACEBLOC_<name> first -- the switches EMIT_OOM_RESCUE / EMIT_TOPOLOGY /
 TRAINING_RESUME_ENABLED, which jobs-manager also writes onto the training pod
-under both names, and the timing, envelope and ingestion knobs), plus the
+under both names, and the timing, envelope and ingestion knobs), the split proxy
+keys (excluded when env.HTTP_PROXY_HOST is set, where tracebloc.proxyEnv renders
+the URL form; they reach a container beside env.TRACEBLOC_HTTP_PROXY_HOST), plus the
 installer-set GPU_UNSUPPORTED_REASON / GPU_UNSUPPORTED_NAME / GPU_UNSUPPORTED_CODE
 (the last line), which the resource monitor renders too
 (tracebloc.gpuUnsupportedEnv). TB_X maps to
@@ -3703,6 +3709,8 @@ derives the pairs from the render and fails on one missing here.
       "DEVICE_TYPE" "JOB_TTL_SECONDS_AFTER_FINISHED" "JOB_ACTIVE_DEADLINE_SECONDS"
       "IMAGE_PULL_STUCK_GRACE_SECONDS" "RESPIN_RECOVER_GRACE_SECONDS" "HF_HUB_OFFLINE_ENFORCE"
       "INGESTION_HTTP_PORT" "INGESTION_SUBMIT_MAX_BODY_BYTES" "SB_MAX_DELIVERY_COUNT" "POD_TOKEN_REQUIRE_BOUND_CLAIMS"
+      "INGESTION_HTTP_DISABLED" "SB_APP_DELIVERY_CAP"
+      "HTTP_PROXY_HOST" "HTTP_PROXY_PORT" "HTTP_PROXY_USERNAME" "HTTP_PROXY_PASSWORD"
       "HOST_UID" "HOST_GID" "DATASET_SCOPED_MOUNTS" "LOGS_SCOPED_MOUNTS" "TELEMETRY_COLLECTOR_NAMESPACE"
       "GPU_UNSUPPORTED_REASON" "GPU_UNSUPPORTED_NAME" "GPU_UNSUPPORTED_CODE"
       "REPORT_USAGE"
