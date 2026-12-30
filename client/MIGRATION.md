@@ -24,13 +24,12 @@ its backend calls fail under a per-run token. Before you upgrade, either
 remove the pin, so the chart's own ingestor runs, or set
 `ingestRunToken: false`.
 
-## Usage events can follow your account's answer to usage reporting
+## Usage events follow your account's answer to usage reporting
 
 **What changed.** The installer now passes your account's answer to usage
 reporting to the chart as `telemetryCollector.usageReporting.answer` (`yes`,
-`no`, or empty when the CLI does not print one). The chart reads it only when
-`telemetryCollector.usageReporting.followAnswer` is `true`, which is `false` for
-now, so nothing changes yet. Once it is on:
+`no`, or empty when the CLI does not print one). The chart follows it while
+`telemetryCollector.usageReporting.followAnswer` is `true`, the default:
 
 - The log Collector runs only when the answer is `yes`. With any other answer,
   no usage event leaves your secure environment, even with

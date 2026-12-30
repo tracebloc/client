@@ -183,12 +183,25 @@ case " ${HELM_ARGS[*]+"${HELM_ARGS[*]}"} " in
     ;;
 esac
 
-if ! helm template "$CHART" \
-      "${KUBE_ARGS[@]+"${KUBE_ARGS[@]}"}" \
-      --set storageClass.create=false \
-      --set clientId=enumerate-only \
-      --set clientPassword=enumerate-only \
-      "${HELM_ARGS[@]+"${HELM_ARGS[@]}"}" >"$RENDER" 2>"$ERRLOG"; then
+# THE COLLECTOR RENDERS ONLY ON A YES to usage reporting, which the installer passes
+# and the operator's values do not hold, so the pull set is rendered as answered yes.
+render_chart() {   # EXTRA-HELM-ARGS... ; the operator's own args come last
+  helm template "$CHART" \
+    "${KUBE_ARGS[@]+"${KUBE_ARGS[@]}"}" \
+    --set storageClass.create=false \
+    --set clientId=enumerate-only \
+    --set clientPassword=enumerate-only \
+    "$@" \
+    "${HELM_ARGS[@]+"${HELM_ARGS[@]}"}" >"$RENDER" 2>"$ERRLOG"
+}
+
+rendered=0
+if render_chart --set telemetryCollector.usageReporting.answer=yes; then
+  rendered=1
+elif grep -q usageReporting "$ERRLOG" && render_chart; then
+  rendered=1   # an older --chart whose schema has no usage-reporting answer
+fi
+if [ "$rendered" != 1 ]; then
   echo "list-images: helm template failed, so the pull set is UNKNOWN." >&2
   echo "  Refusing to print a partial list -- an incomplete mirror is the failure" >&2
   echo "  this tool exists to prevent." >&2

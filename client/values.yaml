@@ -1181,9 +1181,9 @@ telemetryCollector:
   # Collector runs only when `answer` is "yes"; otherwise nothing is collected and
   # the services are told to emit no usage events.
   usageReporting:
-    # Off until tracebloc enforces the answer for every secure environment at
-    # once. Off, `answer` changes nothing.
-    followAnswer: false
+    # On: the answer decides. Off, `answer` changes nothing and the Collector
+    # runs as `enabled` says.
+    followAnswer: true
     # Set by the installer from `tracebloc auth status --plain` after login:
     # "yes", "no", or "" when it could not read one. Only "yes" lets events leave.
     answer: ""

@@ -2571,7 +2571,7 @@
           "properties": {
             "followAnswer": {
               "type": "boolean",
-              "description": "Whether the answer decides. False until tracebloc enforces the answer for every secure environment at once."
+              "description": "Whether the answer decides. Default true; false, the answer changes nothing."
             },
             "answer": {
               "type": "string",
