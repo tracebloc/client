@@ -28,8 +28,8 @@
 # The CLI release whose installer this runs, and that installer's sha256: a download
 # with other bytes is not run. Stamped from scripts/spec/facts.env (CLI_VERSION,
 # CLI_INSTALL_SH_SHA256) by tooling/check-facts.sh --write; this file is in the signed manifest.
-TB_CLI_PIN_VERSION="v0.14.113"
-TB_CLI_INSTALL_SH_SHA256="12d80a7fe7fe606727fbbd37eeeea1a97b20864aeb107fc32bf7445195c06d2f"
+TB_CLI_PIN_VERSION="v0.14.123"
+TB_CLI_INSTALL_SH_SHA256="d465f25532f5e17754a3c547304672f01eb1686707549d2f30850d76db6ee04a"
 TRACEBLOC_CLI_INSTALL_URL="https://github.com/tracebloc/cli/releases/download/${TB_CLI_PIN_VERSION}/install.sh"
 
 # _tb_cli_cosign_pin -- in the CLI installer's subshell, ask it for the cosign build the
