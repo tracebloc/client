@@ -1478,7 +1478,7 @@ until then), so it is read as `digestRegistry: docker.io`:
 
   ```bash
   crane digest ghcr.io/tracebloc/jobs-manager:prod        # or the tag your CLIENT_ENV maps to
-  helm upgrade <release> tracebloc/client --reuse-values \
+  helm upgrade <release> tracebloc/client --reset-then-reuse-values \
     --set images.jobsManager.digest=sha256:<that digest> \
     --set images.jobsManager.digestRegistry=ghcr.io
   ```
@@ -1513,7 +1513,7 @@ floor keeps one GPU per run, with `GPU_COUNT_SIZE_FLOOR_UNSET` in the
 jobs-manager log. To arm an edge, set the floor:
 
 ```bash
-helm upgrade <release> tracebloc/client --reuse-values --set-string env.MULTI_GPU_MIN_PARAMETERS=1000000
+helm upgrade <release> tracebloc/client --reset-then-reuse-values --set-string env.MULTI_GPU_MIN_PARAMETERS=1000000
 ```
 
 (1,000,000 admits ResNet-18-class models and refuses LeNet-class ones; it is the
@@ -1523,7 +1523,7 @@ speedup crossover depends on your hardware.)
 **Rollback lever, per edge:**
 
 ```bash
-helm upgrade <release> tracebloc/client --reuse-values --set-string env.TRACEBLOC_DDP=0
+helm upgrade <release> tracebloc/client --reset-then-reuse-values --set-string env.TRACEBLOC_DDP=0
 ```
 
 An explicit `"0"` travels to the jobs-manager and wins over the default; the
@@ -1698,7 +1698,7 @@ chart guesses one. This release only makes the key a schema-checked values
 change:
 
 ```bash
-helm upgrade <release> tracebloc/client --reuse-values --set-string env.MULTI_GPU_MIN_PARAMETERS=50000000
+helm upgrade <release> tracebloc/client --reset-then-reuse-values --set-string env.MULTI_GPU_MIN_PARAMETERS=50000000
 ```
 
 The vocabulary is closed to a positive integer. A non-numeric or non-positive
@@ -1721,7 +1721,7 @@ act as the kill switch and the rollback lever for automatic multi-GPU
 training, so that setting them is a schema-checked values change:
 
 ```bash
-helm upgrade <release> tracebloc/client --reuse-values --set-string env.TRACEBLOC_DDP=1
+helm upgrade <release> tracebloc/client --reset-then-reuse-values --set-string env.TRACEBLOC_DDP=1
 ```
 
 The value reaches the training pods only through a jobs-manager that forwards

@@ -784,7 +784,7 @@ _wipe_leftover_data() {
   # validate_config: an empty host_data_dir would collapse the "$host_data_dir"/*
   # case pattern to /* and defeat the scope check. Placed in the destructive
   # function itself so it holds for every caller, not just the current one.
-  [[ -n "${host_data_dir:-}" && "$host_data_dir" == "$HOME"/* ]] \
+  { [[ -n "${host_data_dir:-}" ]] && _tb_under_home "$host_data_dir"; } \
     || error "Refusing to wipe: the data directory is unset or not under \$HOME (got '${host_data_dir:-}')."
   local d rc=0 storage=""
   local -a as_root=()

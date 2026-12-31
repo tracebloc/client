@@ -211,18 +211,20 @@ enforce egress rules, but expected is not verified.
 > policy, not a fluke: k3s's embedded (kube-router) controller enforced egress
 > NetworkPolicy on that version.
 
-Run on a **local test install** (the lockdown flip below breaks direct
-training-pod egress until reverted — do not run it on a fleet you care
-about without following the §8.1 rollout order):
+Nothing below changes the release: the chart ships the lockdown on, so the
+probe already renders and there is nothing to flip or to revert.
 
 ```bash
 # 0. A local install (the installer one-liner; docs/INSTALL.md).
 #    Note the release + namespace; the installer uses the same value for both.
 RELEASE=<release> NS=<namespace>
 
-# 1. Flip the egress lockdown ON so the probe renders:
-helm upgrade "$RELEASE" tracebloc/client -n "$NS" --reuse-values \
-  --set networkPolicy.training.allowExternalHttps=false
+# 1. Confirm the lockdown is on (this only reads the release):
+helm get values "$RELEASE" -n "$NS" --all | grep allowExternalHttps
+#    "allowExternalHttps: false" → go on to step 2.
+#    "true", or no line at all   → this install lets training pods reach the
+#      internet directly, and the probe does not render. Stop here: sealing it
+#      is the fleet runbook below, which can also put the value back.
 
 # 2. Run the probe (a training-labelled pod tries a direct TCP connect to
 #    1.1.1.1:443 and must be BLOCKED; it retries up to 60s to cover CNIs
@@ -240,15 +242,9 @@ helm test "$RELEASE" -n "$NS" --logs \
 #    "WARNING  … INCONCLUSIVE"               → probe host unresolvable;
 #      fix DNS / probe host and re-run. Inconclusive fails the test —
 #      unverified is never reported sealed.
-
-# 4. Revert the flip:
-helm upgrade "$RELEASE" tracebloc/client -n "$NS" --reuse-values \
-  --set networkPolicy.training.allowExternalHttps=true
 ```
 
-> If either `helm upgrade` above aborts with `conflict occurred while applying …` (Helm 4 server-side apply refusing a field a non-Helm manager owns), see [MIGRATIONS.md § server-side apply conflict](MIGRATIONS.md#helm-upgrade-aborts-with-a-server-side-apply-conflict) — re-run with `--server-side=true --force-conflicts`.
-
-The *full-chart* probe run (steps 1–4 above, against a deployed release) is
+The *full-chart* probe run (steps 1–3 above, against a deployed release) is
 still to be recorded here (pass/fail, k3s version, date) and folded into
 the guarantee matrix. The **substrate** enforcement it builds on was
 verified on k3d only — see the history note at the top of this section.
@@ -354,8 +350,9 @@ jobs-manager Deployment, without touching the workload.
 ## Runbook: flip the §8.2 egress lockdown on a real fleet
 
 The runbook above verifies the *substrate* locally. This is the production
-procedure for turning the lockdown on for a customer fleet. Every step is
-reversible and none of it migrates data.
+procedure for turning the lockdown on for a customer fleet that was opted out,
+or that comes from a chart older than 1.9.96. Every step is reversible and none
+of it migrates data.
 
 **Gate 0 — pre-flight, before touching the release.** A DNS-only egress
 NetworkPolicy in a throwaway namespace must block `https://1.1.1.1`. The exact
@@ -368,8 +365,18 @@ add-on** with `enableNetworkPolicy=true`, not a self-managed DaemonSet).
 ```bash
 RELEASE=<release> NS=<namespace>
 
+# 0. RECORD the value the fleet has now. The rollback below needs it. Read it
+#    before any chart upgrade: 1.9.96 changed the default to false. If you have
+#    upgraded already, add --revision <the revision before the upgrade>.
+EARLIER=$(helm get values "$RELEASE" -n "$NS" --all | awk '$1 == "allowExternalHttps:" { print $2 }')
+echo "allowExternalHttps before the flip: ${EARLIER:-not set}"
+#    "false"   → already sealed: steps 2 and 3 change nothing, go to step 4.
+#    "true"    → opted out: go on.
+#    "not set" → check that the helm command itself worked. If it did, the stored
+#      values predate the key and the chart treats that as true: run EARLIER=true.
+
 # 1. Gateway deployed and routing (prerequisite — SECURITY.md §8.2 steps 1-2).
-helm get values "$RELEASE" -n "$NS" | grep -A2 egressProxy   # routeWorkloads: true
+helm get values "$RELEASE" -n "$NS" --all | grep routeWorkloads   # routeWorkloads: true
 
 # 2. DRAIN: wait for in-flight training to finish. The policy change applies to
 #    RUNNING pods, so a mid-run pod still egressing directly fails at the flip.
@@ -392,22 +399,32 @@ helm test "$RELEASE" -n "$NS" --logs \
 **Interpreting step 4** — same three outcomes as the local runbook:
 `OK  egress lockdown verified …` → sealed for **G2** on this fleet (record the
 run). `WARNING  EGRESS LOCKDOWN NOT ENFORCED` → the CNI is not enforcing;
-**roll back**. `WARNING  … INCONCLUSIVE` → the probe host did not resolve;
-unverified is never reported sealed, so this fails too.
+**roll back** (below). `WARNING  … INCONCLUSIVE` → the probe host did not
+resolve; unverified is never reported sealed, so this fails too.
 
 **Rollback** (from any step, including a failed step 4 or a bad experiment in
-step 5):
+step 5). It restores an earlier opt-out and nothing else, so it runs only where
+step 0 recorded `true`:
 
 ```bash
-helm upgrade "$RELEASE" tracebloc/client -n "$NS" --reset-then-reuse-values \
-  --set networkPolicy.training.allowExternalHttps=true
+if [ "$EARLIER" = "true" ]; then
+  helm upgrade "$RELEASE" tracebloc/client -n "$NS" --reset-then-reuse-values \
+    --set networkPolicy.training.allowExternalHttps=true
+fi
 ```
 
-The external-443 rule returns within a CNI reconcile. Leave the gateway
-deployed and routing — it is inert with respect to the policy, and keeping it
-means the next attempt starts at step 2. Use `--reset-then-reuse-values`
+Where step 0 recorded `false`, there is nothing to roll back: this runbook did
+not change the policy, and setting `true` would open direct internet egress on a
+sealed edge, where every later upgrade keeps it. Leave the value alone and fix
+what step 4 or 5 found.
+
+After a rollback the external-443 rule returns within a CNI reconcile. Leave the
+gateway deployed and routing — it is inert with respect to the policy, and
+keeping it means the next attempt starts at step 2. Use `--reset-then-reuse-values`
 (Helm ≥ 3.14): a plain `--reuse-values` re-applies the stored `false` from the
 previous upgrade and silently defeats the rollback.
+
+> If either `helm upgrade` above aborts with `conflict occurred while applying …` (Helm 4 server-side apply refusing a field a non-Helm manager owns), see [MIGRATIONS.md § server-side apply conflict](MIGRATIONS.md#helm-upgrade-aborts-with-a-server-side-apply-conflict) — re-run with `--server-side=true --force-conflicts`.
 
 ### Probe-host false pass
 

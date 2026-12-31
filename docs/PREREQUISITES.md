@@ -200,7 +200,7 @@ On Windows, the installer sets up **k3s in tracebloc's own WSL distro**. This is
 |---|---|
 | Windows | Windows 11 (build 22000 or later). The installer stops on an older Windows. |
 | Processor | 64-bit `amd64` (x64): tracebloc's distro image is built for it |
-| WSL | 2.5 or later. If it is missing or older, an administrator turns it on once (see below). |
+| WSL | 2.5 or later. If it is missing, an administrator turns it on once; if it is older, an administrator updates it once (see below). |
 | Administrator rights | Once, for that step. Everything after it runs as the signed-in user, and the installer refuses to run as the SYSTEM account. |
 | Memory | At least 8 GB in WSL's VM: the installer warns below that, because a smaller VM cannot fit one training run beside the tracebloc platform. 10 GB in the VM fits the smallest training run, and 16 GB is recommended. WSL gives its VM half of the machine's memory by default; `memory=` under `[wsl2]` in `%UserProfile%\.wslconfig`, WSL's own setting, changes that. When a `memory=` set there leaves Windows too little memory, the installer warns, says how much is left, and goes on: lower the value, then run `wsl --shutdown`. On a new install, the installer stops, before anything is downloaded, if no training run would fit in the VM. |
 | Disk | At least 32 GB free on the drive that holds the distro. The distro's disk is capped at what is free there, less 20 GB that is left to Windows. The installer stops, before it changes anything, if that leaves less than 12 GB for the distro, as its file system cannot be shrunk much below that. |
@@ -212,6 +212,8 @@ On Windows, the installer sets up **k3s in tracebloc's own WSL distro**. This is
 ```powershell
 wsl --install --no-distribution
 ```
+
+When WSL is installed but older, the command it names is `wsl --update` instead. If WSL is still too old after that, the installer stops and says so: the update may need a restart of Windows.
 
 If you are an administrator yourself, Windows asks you once to allow it, and that command is the only thing the installer runs elevated. Where `wsl --install` cannot run, for example from a deployment tool running as SYSTEM, IT can instead turn on the Windows features `Microsoft-Windows-Subsystem-Linux` and `VirtualMachinePlatform`, install WSL's own package, and restart. If Windows asks for a restart, the installer says: "Restart Windows, then run the same install command again: it continues from here."
 

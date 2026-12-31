@@ -249,13 +249,32 @@ _flag_distance() {
   echo "${_p[_n]}"
 }
 
+# The flags that answer and exit, whatever else was asked, AT ANY POSITION as install.sh
+# scans them: the failure footer says "re-run with --diagnose", so it comes appended to the
+# command that failed, which must not run again. --help wins over --diagnose.
+# install-bootstrap.bats reads the terminal flags off the case arms here.
+_main_terminal_flags() {
+  local _arg _dir
+  for _arg in "$@"; do
+    case "$_arg" in
+      --help|-h) print_help ;;
+    esac
+  done
+  for _arg in "$@"; do
+    case "$_arg" in
+      # Support bundle: redacted diagnostics, before any install work (so it works even when
+      # the install is broken), read from the --data-dir the run was given. Clear the EXIT
+      # trap so the post-install cleanup message doesn't fire after a diagnose run.
+      --diagnose)
+        for _dir in "$@"; do case "$_dir" in --data-dir=*) host_data_dir="${_dir#*=}" ;; esac; done
+        trap - EXIT; run_diagnose; exit $? ;;
+    esac
+  done
+}
+
 # Before the run commits to installing: --help, --diagnose, the refusals, prepare-host.
 _main_dispatch() {
-  [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]] && print_help
-  # Support bundle: collect redacted diagnostics and exit, before any install
-  # work (so it works even when the install is broken). Clear the EXIT trap so
-  # the post-install cleanup message doesn't fire after a diagnose run.
-  [[ "${1:-}" == "--diagnose" ]] && { trap - EXIT; run_diagnose; exit $?; }
+  _main_terminal_flags "$@"
 
   # The Windows installer's client run hands over the credential on stdin
   # (TRACEBLOC_CREDENTIAL_STDIN=1, tracebloc's WSL distro): read it before anything else,
@@ -326,12 +345,12 @@ _main_dispatch() {
     # Replace the full install_cleanup (its credential-shred + "did not complete"
     # messaging don't apply to a host-prep run) with a lightweight reaper that still tears
     # down the sudo keepalive preflight_sudo starts — otherwise it orphans a background
-    # loop polling `sudo` every 50s. It reaps the private download directories too:
-    # prepare-host installs the same prerequisites, so it can be mid-download when it
-    # dies. Its status takes tb_exit_rc's rule, inlined: like the declare -F guard above
+    # loop polling `sudo` every 50s, and the step a Ctrl-C leaves running. It reaps the
+    # private download directories too: prepare-host installs the same prerequisites, so it
+    # can be mid-download when it dies. Its status takes tb_exit_rc's rule, inlined: like the declare -F guard above
     # it, this trap cannot assume the libs loaded. A refusal that set its way out
     # (tb_fail_next) shows it through tb_end_of_run; a plain failure ends silent.
-    trap '_tb_rc=$?; if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true; fi; if declare -F tb_scratch_reap >/dev/null 2>&1; then tb_scratch_reap; fi; [ "$_tb_rc" -ne 0 ] || [ "${_tb_done:-0}" = 1 ] || _tb_rc=1; if [ "$_tb_rc" -ne 0 ] && [ -n "${TB_EXIT_REFUSED:-}" ] && [ -n "${_TB_FAIL_SET:-}" ] && declare -F tb_end_of_run >/dev/null 2>&1; then tb_end_of_run "$_tb_rc"; fi; exit "$_tb_rc"' EXIT
+    trap '_tb_rc=$?; if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true; fi; if [ "$_tb_rc" -ne 0 ] && declare -F tb_step_reap >/dev/null 2>&1; then tb_step_reap; fi; if declare -F tb_scratch_reap >/dev/null 2>&1; then tb_scratch_reap; fi; [ "$_tb_rc" -ne 0 ] || [ "${_tb_done:-0}" = 1 ] || _tb_rc=1; if [ "$_tb_rc" -ne 0 ] && [ -n "${TB_EXIT_REFUSED:-}" ] && [ -n "${_TB_FAIL_SET:-}" ] && declare -F tb_end_of_run >/dev/null 2>&1; then tb_end_of_run "$_tb_rc"; fi; exit "$_tb_rc"' EXIT
     setup_log_file
     # The leftover-data answers apply here too: prepare-host on native k3s refuses
     # --wipe-data and lists the named user's data with no wipe offered, and the re-run hint
@@ -577,11 +596,10 @@ _main_steps_d_to_f() {
   # The macOS node's one restart, after the pre-pulls it waits for, so the runner never
   # restarts it while the user works (mac-login-items.sh). Never the install's failure.
   if declare -F _mac_ct_runner_after_install >/dev/null 2>&1; then _mac_ct_runner_after_install || true; fi
-  # A connected, interactive install opens the dashboard with a one-time link
-  # that marks the browser as on this machine (install-client-helm.sh), before the
-  # summary, whose first next step then says it is open. Over ssh or without a desktop
-  # the line after the summary says where to open it. Neither fails the install; guarded
-  # for a stale bootstrap without them.
+  # A connected, interactive install opens the dashboard (dashboard-link.sh) before the
+  # summary, whose first next step then says it is open. When no browser opened here, the
+  # line after the summary says where to open it. Neither fails the install; guarded for
+  # a stale bootstrap without them.
   if declare -F open_dashboard_link >/dev/null 2>&1; then
     open_dashboard_link || true
   fi

@@ -845,7 +845,7 @@ function Assert-WindowsSubstrate {
 #   - a client of another stage than this run's (TRACEBLOC_ENV) is refused by name, in
 #     the core's words (lib/assess.sh _assess_refuse_stage_mismatch);
 #   - a healthy one (tracebloc doctor exits 0) already on this release says so and
-#     stops: nothing is downloaded or reinstalled.
+#     stops: nothing is downloaded or reinstalled. Not when its last run did not finish.
 # Anything it cannot read is no answer, and the install goes on as before.
 $HostDistroName = 'tracebloc'
 
@@ -878,6 +878,12 @@ function Read-HostRecordEarly {
   $path = Join-Path (Join-Path $env:USERPROFILE '.tracebloc') 'install-record.json'
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
   try { return (Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop) } catch { return $null }
+}
+
+# Did the last run not finish? It left install-wsl-record.ps1's marker, in any state.
+function Test-HostInstallUnfinished {
+  if (-not $env:USERPROFILE) { return $false }
+  return (Test-Path -LiteralPath (Join-Path (Join-Path $env:USERPROFILE '.tracebloc') 'install-in-progress.json'))
 }
 
 # Runs FILE with ARGUMENTLIST (words with no space or quote), STDIN written to it, for at
@@ -995,6 +1001,8 @@ function Get-HostEarlyAnswer {
   # A stage no table knows is install-wsl.ps1's to refuse by name (Assert-HostStageKnown).
   if ($wanted -notin @('prod', 'stg')) { return $go }
   if ($installed -ne $wanted) { return @{ Action = 'refuse'; Installed = $installed; Wanted = $wanted } }
+  # The record names a release before the client is upgraded to it, so it proves nothing here.
+  if (Test-HostInstallUnfinished) { Log 'Early check: the last install did not finish: installing.'; return $go }
   $release = "$($rec.installer_version)".TrimStart('v')
   if (-not $release -or $release -ne "$DefaultRef".TrimStart('v')) {
     Log "Early check: this machine runs release '$release' and this installer is ${DefaultRef}: installing."

@@ -268,7 +268,8 @@ run_diagnose() {
 
   local ts base outdir d ns cn ctx
   ts="$(date +%Y%m%d-%H%M%S 2>/dev/null)"; [[ -z "$ts" ]] && ts="bundle"
-  base="${host_data_dir:-$HOME/.tracebloc}"; mkdir -p "$base" 2>/dev/null
+  # Read as the install reads it (~ and a $HOME-relative path): validate_config never ran here.
+  base="$(_tb_home_path "${host_data_dir:-$HOME/.tracebloc}")"; mkdir -p "$base" 2>/dev/null
   cn="${cluster_name:-tracebloc}"
   outdir="$(mktemp -d "${TMPDIR:-/tmp}/tracebloc-diag-XXXXXX" 2>/dev/null)"
   if [[ -z "$outdir" || ! -d "$outdir" ]]; then echo "  diagnose: cannot create a temp directory" >&2; return 1; fi

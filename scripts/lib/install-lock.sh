@@ -10,7 +10,9 @@
 
 # The lock is held on this descriptor until the run ends (a fixed number: bash 3.2
 # has no {fd} form). A child that outlives the run would keep the lock, so every
-# long-lived background loop and the log tee are started with `9>&-` (this number).
+# long-lived background loop and the log tee are started with `9>&-` (this number). A
+# step keeps it on purpose: tb_step_reap ends it with the run, and one that outlives
+# that still holds the next run off.
 _TB_INSTALL_LOCK_FD=9
 # What the lock did before the log file exists; tb_install_lock_note logs it once it does.
 _TB_INSTALL_LOCK_NOTE=""
@@ -34,6 +36,17 @@ _tb_install_lock_holder() {
   done < "$1" 2>/dev/null || true
   [[ "$_pid" =~ ^[0-9]+$ ]] || return 0
   printf 'PID %s%s' "$_pid" "${_at:+, started $_at}"
+}
+
+# _tb_install_lock_ended FILE -- true when the PID the holder recorded is gone, so what
+# holds the lock is a step of that run. Only "No such process" says so: another user's
+# live run answers "not permitted".
+_tb_install_lock_ended() {
+  local _pid _why
+  _pid="$(sed -n 's/^pid=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null)" || return 1
+  [[ -n "$_pid" ]] || return 1
+  if _why="$(LC_ALL=C kill -0 "$_pid" 2>&1)"; then return 1; fi
+  [[ "$_why" == *"No such process"* ]]
 }
 
 # tb_install_lock_note -- write what tb_install_lock did to the install log, once it is open.
@@ -66,6 +79,10 @@ tb_install_lock() {
     _holder="$(_tb_install_lock_holder "$_f")"
     eval "exec ${_TB_INSTALL_LOCK_FD}>&-"
     TB_EXIT_REFUSED=1
+    if _tb_install_lock_ended "$_f"; then
+      tb_fail_next "Wait a minute for it to finish, then run the installer again:"
+      error "A step of an interrupted tracebloc install is still finishing on this machine. That install (${_holder}) has ended."
+    fi
     tb_fail_next "Wait for it to finish, or stop it, then run the installer again:"
     error "Another tracebloc install is already running on this machine${_holder:+ (${_holder})}. Two installs at once would race on the cluster, the client and the release."
   fi

@@ -369,6 +369,8 @@ install_cleanup() {
   # _PROVISION_CRED_FILE before minting and removes it after sourcing — this is the
   # backstop for an error/signal between mint and that cleanup.
   [[ -n "${_PROVISION_CRED_FILE:-}" ]] && rm -f "$_PROVISION_CRED_FILE" 2>/dev/null || true
+  # Then the step a Ctrl-C leaves running, before its scratch directory goes.
+  if [[ $exit_code -ne 0 ]] && declare -F tb_step_reap >/dev/null 2>&1; then tb_step_reap; fi
   # The private download/scratch directories: a fatal error mid
   # download must not leave a partial binary behind in the user's TMPDIR.
   declare -F tb_scratch_reap >/dev/null 2>&1 && tb_scratch_reap
@@ -396,7 +398,8 @@ install_cleanup() {
     echo ""
     warn "Installation was interrupted before it finished."
     [[ -n "${LOG_FILE:-}" ]] && hint "Log: $LOG_FILE"
-    hint "Nothing is broken — this installer is safe to re-run."
+    # A step the reap could not end is named above, with what to wait for.
+    [[ -n "${_TB_SPIN_SURVIVORS:-}" ]] || hint "Nothing is broken — this installer is safe to re-run."
   elif [[ $exit_code -ne 0 ]]; then
     tb_end_of_run "$exit_code"
   fi

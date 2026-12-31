@@ -215,6 +215,41 @@ for f in iptables ip6tables; do
 done
 exec /bin/k3s server'
 
+# _mac_ct_installed_cluster -- the cluster name of the node this Mac has, or nothing with
+# no run-args: the one run-args names, unless the install record lists nodes that came up
+# and not that one. A run under another name fails while the installed node holds the
+# API's port, and leaves its own name in run-args: the last node recorded is then the
+# installed one. Prints why, and fails, when run-args cannot be read.
+_mac_ct_installed_cluster() {
+  local dir made up
+  dir="$(_mac_ct_node_dir)" || { echo "Apple container: cannot tell where the node's files are (above)."; return 1; }
+  [[ -e "${dir}/run-args" ]] || return 0
+  made="$(awk 'found { print; exit } $0 == "--name" { found = 1 }' "${dir}/run-args" 2>/dev/null)" \
+    || { echo "Apple container: ${dir}/run-args cannot be read, so this run cannot tell which node this Mac has."; return 1; }
+  up="$(cat "$(tb_record_path)" 2>/dev/null | _tb_record_artefacts | sed -n 's/^{"kind": "container-node", "id": "\([^"]*\)", .*/\1/p')" || up=""
+  if [[ -n "$up" ]] && ! grep -qxF -- "$made" <<<"$up"; then made="${up##*$'\n'}"; fi
+  printf '%s' "${made#k3s-}"
+}
+
+# _mac_ct_keep_cluster -- the name is the node and its volume (_mac_ct_node_name), so a
+# re-run under another starts an empty node and leaves the data behind. With no
+# TRACEBLOC_CLUSTER_NAME, cluster_name becomes the installed node's, else the recorded
+# one's; one that names another node than the installed one is refused.
+_mac_ct_keep_cluster() {
+  local have
+  have="$(_mac_ct_installed_cluster)" || error "$have"
+  if [[ -n "${TRACEBLOC_CLUSTER_NAME:-}" ]]; then
+    [[ -z "$have" || "$have" == "$cluster_name" ]] \
+      || error "tracebloc is installed on this Mac under the cluster name '${have}', and TRACEBLOC_CLUSTER_NAME is '${cluster_name}'. A Mac runs one, and another name would start an empty one without its data. To keep it, re-run without TRACEBLOC_CLUSTER_NAME. To start over, ${TB_MAC_CT_NODE_REINSTALL}."
+    return 0
+  fi
+  if [[ -z "$have" ]]; then
+    have="$(_tb_record_prior cluster_name "$(cat "$(tb_record_path)" 2>/dev/null)")"
+    have="${have#\"}"; have="${have%\"}"; [[ "$have" != null ]] || have=""
+  fi
+  [[ -z "$have" ]] || cluster_name="$have"
+}
+
 # _mac_ct_refuse_host -- refuse, each by name, a host or a setting the macOS node does
 # not serve, before anything is written. _native_k3s_refuse_host, the one declaration of
 # where native k3s runs, calls it for a Mac (2.1 part 6), so it runs where Linux's
@@ -226,6 +261,8 @@ exec /bin/k3s server'
 #     arm64-only, with macOS TB_MACOS_FLOOR_MAJOR or later, which the runtime needs.
 # main() refuses those Macs on every path first (2.4),
 #     with no way back to k3d; this is the same refusal.
+#   - A TRACEBLOC_CLUSTER_NAME other than the installed node's (_mac_ct_keep_cluster, which
+#     takes that node's name when none is given).
 #   - A corporate CA the node cannot take (_mac_ct_ca_bundle): set but unreadable, or
 #     holding no PEM certificate. One it can take is handed in by _mac_ct_ensure_node.
 #   - hostPath storage and a dataset folder the node cannot mount
@@ -237,6 +274,7 @@ _mac_ct_refuse_host() {
   [[ "${OS:-}" == "Darwin" ]] \
     || error "The macOS node runs on a Mac only, and this machine runs ${OS:-an unknown OS}."
   refuse_unsupported_mac
+  _mac_ct_keep_cluster
   local why
   if declare -F _resolve_ca_bundle >/dev/null 2>&1; then why="$(_mac_ct_ca_bundle)" || error "$why"; fi
   local dirs

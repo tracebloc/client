@@ -199,9 +199,12 @@ function Clear-RetiredToolPath {
 
 # The child's command: download the installer to a file, run it only when its sha256 is the
 # pinned $TRACEBLOC_CLI_INSTALL_SHA256 (install-wsl.ps1); an empty pin or other bytes exit 97 unrun (the installer's own exit cannot be told from it, so 97 is the pin's alone).
+# Windows PowerShell 5.1 does not read HTTPS_PROXY, so the child makes it its default proxy first: for this download and the
+# installer's own. The child reads the variable itself: a proxy's URL can hold a password, which must not be on its command line.
 function Get-CliInstallCommand {
   $want = "$TRACEBLOC_CLI_INSTALL_SHA256".ToLower()
-  return "try { `$f = Join-Path ([IO.Path]::GetTempPath()) ('tracebloc-cli-install-' + [guid]::NewGuid().ToString('N') + '.ps1'); " +
+  return "try { if (`$env:HTTPS_PROXY) { [Net.WebRequest]::DefaultWebProxy = [Net.WebProxy]::new([string]`$env:HTTPS_PROXY) }; " +
+    "`$f = Join-Path ([IO.Path]::GetTempPath()) ('tracebloc-cli-install-' + [guid]::NewGuid().ToString('N') + '.ps1'); " +
     "Invoke-WebRequest -UseBasicParsing -Uri '$TRACEBLOC_CLI_INSTALL_URL' -OutFile `$f -ErrorAction Stop; " +
     "`$got = (Get-FileHash -Algorithm SHA256 -LiteralPath `$f -ErrorAction Stop).Hash.ToLower(); " +
     "`$s = [IO.File]::ReadAllText(`$f) } " +

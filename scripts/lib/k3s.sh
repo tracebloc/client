@@ -56,6 +56,9 @@ TB_K3S_CA_PATH="${TB_K3S_ETC_DIR}/tracebloc-ca.pem"
 # (_native_k3s_pin_token): root's, 0600, written once. The path the
 # macOS node uses inside its container too (TB_MAC_CT_NODE_TOKEN_FILE).
 TB_K3S_TOKEN_PATH="${TB_K3S_ETC_DIR}/tracebloc-token"
+# Root's marker that k3s owes a restart (_native_k3s_mark_restart_due). Never recorded:
+# a run that finishes removes it, and k3s's own uninstall removes the directory.
+TB_K3S_RESTART_DUE_PATH="${TB_K3S_ETC_DIR}/tracebloc-restart-due"
 # Where the binary goes. upstream's install.sh looks for it in the same place
 # (BIN_DIR=/usr/local/bin) when it is told to skip the download.
 # shellcheck disable=SC2034  # the DEST 1.1e's install flow passes to _native_k3s_fetch_binary
@@ -507,7 +510,8 @@ _native_k3s_render_config() {
 # (settings.sh), which a `sudo tee` inherits, so a file written without a mode comes out
 # 0600 and a directory 0700. A DEST whose content already equals BODY is left alone;
 # a DEST it does write is appended to TB_K3S_FILES_CHANGED, which tells a re-run
-# whether k3s has to restart to read it.
+# whether k3s has to restart to read it, and is marked first for the run after this one
+# (_native_k3s_mark_restart_due).
 TB_K3S_FILES_CHANGED=""
 _native_k3s_install_file() {
   local mode="$1" dest="$2" body="$3" group="${4:-}" have tmp
@@ -516,9 +520,32 @@ _native_k3s_install_file() {
   fi
   tmp="$(mktemp "${TMPDIR:-/tmp}/tracebloc-k3s-XXXXXX")" || return 1
   printf '%s\n' "$body" > "$tmp" || { rm -f "$tmp"; return 1; }
+  _native_k3s_mark_restart_due || { rm -f "$tmp"; return 1; }
   tb_root install -m "$mode" ${group:+-g "$group"} "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
   rm -f "$tmp"
   TB_K3S_FILES_CHANGED="${TB_K3S_FILES_CHANGED:+${TB_K3S_FILES_CHANGED} }${dest}"
+}
+
+# TB_K3S_RESTART_TRACKED: 1 while a change has to be marked, `marked` once it is, empty
+# where none is: on a new k3s, which the script starts, and in the AppArmor step, whose
+# files k3s does not read. _native_k3s_create_cluster and that step set it as a local.
+TB_K3S_RESTART_TRACKED=""
+
+# _native_k3s_mark_restart_due -- called BEFORE a change a running k3s reads only when it
+# restarts. A run cut off between the change and the restart leaves the marker, and the
+# next run, which finds the disk already matching, restarts k3s on it. One write a run.
+_native_k3s_mark_restart_due() {
+  [[ "${TB_K3S_RESTART_TRACKED:-}" == 1 ]] || return 0
+  tb_root touch "$TB_K3S_RESTART_DUE_PATH" || return 1
+  TB_K3S_RESTART_TRACKED=marked
+}
+
+# _native_k3s_restart_due -- 0 when an earlier run left the marker, 1 when none did. A
+# sudo that did not answer is refused: read as "none", it would lose the restart again.
+_native_k3s_restart_due() {
+  if tb_root test -e "$TB_K3S_RESTART_DUE_PATH"; then return 0; fi
+  tb_root test -d / || error "native k3s: sudo did not answer, so this run cannot tell whether an earlier run still owes k3s a restart. Check that 'sudo true' runs, then re-run."
+  return 1
 }
 
 # _native_k3s_kubeconfig_group -- print the daily user's primary group when it is
@@ -1130,7 +1157,8 @@ _native_k3s_ensure_running() {
 # A re-run on tracebloc's k3s (the node half of D11) re-renders every file and keeps
 # the node name and ranges config.yaml froze. It replaces the binary only when its
 # version is not the pin, and restarts k3s once, after the script, when it replaced
-# the binary or a file it writes changed. The script runs on every pass: it rewrites
+# the binary or a file it writes changed, or when an earlier run was cut off before the
+# restart it owed (TB_K3S_RESTART_DUE_PATH). The script runs on every pass: it rewrites
 # the unit and k3s.service.env (the proxy home) and restarts k3s itself only when
 # those changed while it ran; the binary is swapped before it, so a new binary is no
 # change to it. A k3s that is not running after that is started, whatever changed.
@@ -1139,7 +1167,7 @@ _native_k3s_ensure_running() {
 # the administrator for a named user, then _native_k3s_prepared_finish. Adopted (that
 # user's Tier 0 install, TB_K3S_ADOPTED) runs _native_k3s_adopt_cluster instead.
 _native_k3s_create_cluster() {
-  local present=0 tool aid apath name cidrs cgroup storage ca rc=0 src=0 want have tmp replaced=""
+  local present=0 tool aid apath name cidrs cgroup storage ca rc=0 src=0 want have tmp replaced="" due="" TB_K3S_RESTART_TRACKED=""
   # On a Mac, native k3s is the node in Apple's VM (mac-container.sh, 2.1 part 6).
   if [[ "${OS:-}" == "Darwin" ]]; then
     declare -F _mac_ct_create_cluster >/dev/null 2>&1 \
@@ -1166,6 +1194,9 @@ _native_k3s_create_cluster() {
     if declare -F _precreate_fit_gate >/dev/null 2>&1; then _precreate_fit_gate; fi
     # D5: a new k3s must not silently adopt an earlier install's data.
     guard_leftover_data
+  else
+    TB_K3S_RESTART_TRACKED=1
+    if _native_k3s_restart_due; then due=1; TB_K3S_RESTART_TRACKED=marked; fi
   fi
 
   # 1. The firewall.
@@ -1210,11 +1241,17 @@ _native_k3s_create_cluster() {
   have="$(_native_k3s_installed_version)"
   if _native_k3s_binary_due; then
     log "native k3s: installing k3s ${want}${have:+ over ${have}}."
+    _native_k3s_mark_restart_due || error "native k3s: couldn't write ${TB_K3S_RESTART_DUE_PATH}. Check that sudo can write there, then re-run."
     _native_k3s_fetch_binary "$ARCH_DL" "$TB_K3S_BIN_PATH"
     replaced=1
   fi
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/tracebloc-k3s-sh-XXXXXX")" || error "native k3s: could not create a temporary directory for k3s's install script."
   _native_k3s_stage_install_script "${tmp}/install.sh"
+  # The script's own restart is lost the same way: it hashes the unit and
+  # k3s.service.env when it starts, so one cut off after it rewrote them finds no change
+  # the next time.
+  _native_k3s_mark_restart_due \
+    || { rm -rf "$tmp"; error "native k3s: couldn't write ${TB_K3S_RESTART_DUE_PATH}. Check that sudo can write there, then re-run."; }
   # Its own lines are for the log: what it creates is in the install record.
   tb_machine_lines _native_k3s_run_install_script "${tmp}/install.sh" \
     || { rm -rf "$tmp"; error "k3s's install script failed. 'sudo journalctl -u k3s' says why; it's safe to re-run this installer."; }
@@ -1227,16 +1264,23 @@ _native_k3s_create_cluster() {
   # binary or a changed file of ours is this function's one restart to make, or the
   # old k3s keeps running until a reboot. A new k3s is
   # started by the script itself.
-  if [[ "$present" -eq 0 && ( -n "$replaced" || -n "$TB_K3S_FILES_CHANGED" ) ]]; then
+  if [[ "$present" -eq 0 && ( -n "$replaced" || -n "$TB_K3S_FILES_CHANGED" || -n "$due" ) ]]; then
     if [[ -n "$replaced" ]]; then
       log "native k3s: k3s ${want} replaced ${have:-the previous binary}; restarting k3s to run it."
-    else
+    elif [[ -n "$TB_K3S_FILES_CHANGED" ]]; then
       log "native k3s: ${TB_K3S_FILES_CHANGED} changed; restarting k3s to read it."
+    else
+      log "native k3s: an earlier run stopped before the k3s restart it owed; restarting k3s now."
     fi
     tb_root systemctl restart k3s || error "k3s did not restart after its binary or configuration changed. 'sudo journalctl -u k3s' says why; it's safe to re-run this installer."
   fi
   # Neither the script nor the restart above starts a stopped k3s on an unchanged re-run.
   _native_k3s_ensure_running
+  # k3s runs what is on disk now. A marker that stays costs one more restart, never a failure.
+  if [[ "$present" -eq 0 ]]; then
+    tb_root rm -f "$TB_K3S_RESTART_DUE_PATH" \
+      || log "native k3s: couldn't remove ${TB_K3S_RESTART_DUE_PATH}; the next run restarts k3s once more."
+  fi
 
   # 4. The kubeconfig, the API and the node password. Prepared mode finishes on its
   # own path (_native_k3s_prepared_finish): the administrator's kubeconfig is not

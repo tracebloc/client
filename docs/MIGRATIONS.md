@@ -262,7 +262,7 @@ kubectl -n <ns> get deploy <release>-jobs-manager --show-managed-fields -o json 
 Re-run the upgrade telling Helm to take the field back:
 
 ```bash
-helm upgrade <release> tracebloc/client -n <ns> --reuse-values \
+helm upgrade <release> tracebloc/client -n <ns> --reset-then-reuse-values \
   --server-side=true --force-conflicts
 ```
 

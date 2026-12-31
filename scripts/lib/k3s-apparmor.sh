@@ -266,7 +266,7 @@ _native_k3s_apparmor_stacked() {
 # a pod. Processes still stacked from before this run are named, with the remedy.
 # Any other host: nothing.
 _native_k3s_apparmor_runc() {
-  local parser rivals sure unsure before stacked
+  local parser rivals sure unsure before stacked TB_K3S_RESTART_TRACKED=""   # none of its files marks a restart due
   _native_k3s_apparmor_runc_due || return 0
   parser="$(_native_k3s_apparmor_parser)" \
     || error "This machine's AppArmor converts k3s's container start to a stacked profile, which stops every container from signalling itself (MySQL's first start then hangs), and no root-owned apparmor_parser, which loads the profile that prevents it, is installed. Install it ('sudo apt-get install apparmor'), then re-run the installer."

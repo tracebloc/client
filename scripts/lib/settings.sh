@@ -526,6 +526,15 @@ tb_ignored_setting_reason() {
   esac
 }
 
+# _tb_under_home DIR -- whether DIR is strictly under $HOME, as $HOME is given or with
+# its links followed: a resolved DIR never starts with a $HOME reached through a symlink.
+_tb_under_home() {
+  local home
+  [[ -n "${HOME:-}" ]] || return 1
+  home="$(cd -P "$HOME" 2>/dev/null && pwd)" || home="$HOME"
+  [[ "$1" == "$HOME"/* || "$1" == "$home"/* ]]
+}
+
 # _tb_data_dir_check DIR -- whether DIR can hold this machine's data: a directory under
 # $HOME, never $HOME itself, whose parent exists and that is no system path. Sets
 # _TB_DATA_DIR to DIR as far as it was resolved (a leading ~ and a $HOME-relative path
@@ -551,8 +560,9 @@ _tb_data_dir_check() {
   # bare '~', TRACEBLOC_HOST_DATA_DIR=$HOME, or --data-dir=$HOME; adopting it would make the
   # installer chmod 777 home-level logs/mysql dirs, bind-mount all of $HOME into
   # the cluster, and treat any existing ~/data or ~/mysql as install data.
-  [[ "$dir" != "$HOME" ]] || { _TB_DATA_DIR_WHY=home; return 1; }
-  [[ "${dir#$HOME/}" != "$dir" ]] || { _TB_DATA_DIR_WHY=outside; return 1; }
+  # -ef: $dir is resolved and $HOME may not be, so the two can spell one directory twice.
+  [[ "$dir" != "$HOME" && ! "$dir" -ef "$HOME" ]] || { _TB_DATA_DIR_WHY=home; return 1; }
+  _tb_under_home "$dir" || { _TB_DATA_DIR_WHY=outside; return 1; }
 }
 
 # _tb_data_dir_said DIR -- why _tb_data_dir_check refused DIR, as the ✖ line under a

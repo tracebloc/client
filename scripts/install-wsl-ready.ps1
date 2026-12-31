@@ -34,10 +34,11 @@ $WslMinVersion = '2.5'
 # The one IT command D7 names. The refusal prints it, and the elevated step
 # runs it, from this one list.
 $WslInstallArgs = @('--install', '--no-distribution')
-# TODO(S-W row 1): whether that command lifts an installed WSL that is below the
-# floor, or IT needs `wsl --update` for that case. Until row 1 says, both cases
-# get the one command.
-$WslUpdateArgs = $WslInstallArgs
+# The one for an installed WSL below the floor. In Microsoft's WSL source the install
+# command only turns on missing Windows components and leaves the version alone, and
+# `wsl --update` installs the newer one, exiting 0 even when that needs a restart.
+# TODO(S-W row 1): read there, not yet measured on Windows.
+$WslUpdateArgs = @('--update')
 
 # TODO(S-W row 2): how many restarts turning WSL on takes. Row 2 records the
 # boots and restarts after the IT step; one until it says.
@@ -534,17 +535,46 @@ Then run the installer again:" -Reason "Virtualization is turned off in this com
   }
 
   if ($WslEnableRestartCodes -notcontains $r.ExitCode) {
+    $wasOld = $w.State -eq 'old'
     $w = Get-WslReadiness -MinVersion $MinVersion
     if ($w.State -eq 'ready') {
       Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue
       Ok "WSL $($w.Version) ready"
       return 'ready'
     }
+    # An update turns nothing on, so it is no reason to ask for a restart: only
+    # Windows' own pending flag is.
+    if ($wasOld -and $w.State -eq 'old') {
+      Stop-Setup -What "WSL is still older than $MinVersion after its update" -Next "Restart Windows, as the update may need it, then run the installer again.`nIf it stops here again, ask an administrator to run this once:" -Command $cmd -Reason "This computer needs WSL $MinVersion or newer, and after $cmd $($w.Why). The update may need a restart: restart Windows, then run this installer again. If it stops here again: $itLead $cmd"
+    }
+    if ($wasOld -and $w.State -ne 'pending') {
+      Stop-Setup -What "WSL isn't ready after its update" -Next 'Run the installer again:' -Reason "WSL was updated with $cmd, and it is not ready: $($w.Why). Run this installer again."
+    }
   }
   Write-WslResumeMarker -Path $MarkerPath -Restarts $restarts -EnableRan $true
   Log "Windows needs a restart to finish turning on WSL. $restartWords"
   Write-RestartNeeded
   return 'restart'
+}
+
+# Every value TEXT, a .wslconfig, gives KEY under [wsl2], in order. Section and key names
+# are read case-insensitively; a key outside [wsl2] is not this one. A header with a
+# trailing # or ; comment still names its section: read as no header, it would let the
+# key under it through. A value is read as WSL reads it: its quotes dropped, and ended
+# at the first # outside them. A ; there is part of the value.
+function Read-WslConfigKey {
+  param([string]$Text, [string]$Key)
+  $section = ''
+  foreach ($raw in ($Text -split "`r?`n")) {
+    $line = $raw.Trim()
+    if (-not $line -or $line.StartsWith('#') -or $line.StartsWith(';')) { continue }
+    if ($line -match '^\[([^\]]*)\]\s*([#;].*)?$') { $section = $Matches[1].Trim(); continue }
+    $eq = $line.IndexOf('=')
+    if ($section -ine 'wsl2' -or $eq -lt 0) { continue }
+    if ($line.Substring(0, $eq).Trim() -ine $Key) { continue }
+    $value = [regex]::Match($line.Substring($eq + 1), '^(?:[^"#]|"[^"]*"?)*').Value
+    $value.Replace('"', '').Trim()
+  }
 }
 
 # WSL's networking mode, read from the user's own .wslconfig: the distro runs on WSL's default NAT
@@ -554,10 +584,7 @@ Then run the installer again:" -Reason "Virtualization is turned off in this com
 # hosts. So any value but nat is refused by name before anything is written; a
 # missing key, or no file, is WSL's default, NAT. The file is never edited: the key
 # changes every distro the user has. A file that cannot be read is cannot tell, and
-# is refused with the reason. Section and key names are read case-insensitively, as
-# the value is; a key outside [wsl2] is not this one. A header with a trailing # or ;
-# comment still names its section: read as no header, it would let the key under it
-# through.
+# is refused with the reason. The value is compared case-insensitively.
 function Assert-WslNetworkingNat {
   param([string]$Path = (Join-Path $env:USERPROFILE '.wslconfig'))
   if (-not (Test-Path -LiteralPath $Path)) { return }
@@ -566,39 +593,22 @@ function Assert-WslNetworkingNat {
   } catch {
     Stop-Setup -What "Couldn't read your WSL settings in ~\.wslconfig" -Next 'Make sure your account can read that file, then run the installer again:' -Reason "The installer could not read your WSL settings file $Path ($($_.Exception.Message)), so it cannot tell whether WSL uses NAT networking, which the tracebloc WSL distro needs. Make sure your account can read the file, then run the install again. The installer does not change it."
   }
-  $section = ''
-  foreach ($raw in ($text -split "`r?`n")) {
-    $line = $raw.Trim()
-    if (-not $line -or $line.StartsWith('#') -or $line.StartsWith(';')) { continue }
-    if ($line -match '^\[([^\]]*)\]\s*([#;].*)?$') { $section = $Matches[1].Trim(); continue }
-    $eq = $line.IndexOf('=')
-    if ($section -ine 'wsl2' -or $eq -lt 0) { continue }
-    if ($line.Substring(0, $eq).Trim() -ine 'networkingMode') { continue }
-    $value = $line.Substring($eq + 1).Trim().Trim('"')
+  foreach ($value in @(Read-WslConfigKey -Text $text -Key 'networkingMode')) {
     if ($value -ine 'nat') {
       Stop-Setup -What "WSL uses $value networking $Dot tracebloc needs NAT" -Next 'Set networkingMode=nat in ~\.wslconfig, run wsl --shutdown (it stops every WSL distro), then run the installer again:' -Reason "Your WSL settings file $Path sets networkingMode=$value in its [wsl2] section. The tracebloc WSL distro needs WSL's NAT networking: with $value its cluster cannot download what it needs or start. This setting applies to all your WSL distros, so the installer does not change it. Set networkingMode=nat there, or remove the line, then run wsl --shutdown (it stops every running WSL distro) and run the install again."
     }
   }
 }
 
-# KEY's value under [wsl2] in the user's own .wslconfig, read as Assert-WslNetworkingNat
-# reads networkingMode; the last one wins. $null: no file, no key, or a file that can't
-# be read (logged).
+# KEY's value under [wsl2] in the user's own .wslconfig; the last one wins. $null: no
+# file, no key, or a file that can't be read (logged).
 function Get-WslConfigValue {
   param([string]$Key, [string]$Path = (Join-Path $env:USERPROFILE '.wslconfig'))
   if (-not (Test-Path -LiteralPath $Path)) { return $null }
   try { $text = [System.IO.File]::ReadAllText($Path) } catch { Log "WSL settings: could not read $Path ($($_.Exception.Message))."; return $null }
-  $section = ''
-  $value = $null
-  foreach ($raw in ($text -split "`r?`n")) {
-    $line = $raw.Trim()
-    if (-not $line -or $line.StartsWith('#') -or $line.StartsWith(';')) { continue }
-    if ($line -match '^\[([^\]]*)\]\s*([#;].*)?$') { $section = $Matches[1].Trim(); continue }
-    $eq = $line.IndexOf('=')
-    if ($section -ine 'wsl2' -or $eq -lt 0) { continue }
-    if ($line.Substring(0, $eq).Trim() -ieq $Key) { $value = $line.Substring($eq + 1).Trim().Trim('"') }
-  }
-  return $value
+  $values = @(Read-WslConfigKey -Text $text -Key $Key)
+  if ($values.Count -eq 0) { return $null }
+  return $values[-1]
 }
 
 # WSL's memory cap, from memory= there. Bytes, or $null: none, or a value this cannot
@@ -649,8 +659,10 @@ function Write-WslMemoryCapWarning {
   Write-SectionEnd
   Warn "$(Format-MemorySize $left) of memory left for Windows $Dot WSL is capped at $(Format-MemorySize ([math]::Min($cap, $mem.TotalBytes)))"
   Hint 'Lower memory= under [wsl2] in ~\.wslconfig, then run'
-  Hint 'this (it stops every WSL distro):'
+  Hint 'these (the first stops every WSL distro, the second'
+  Hint 'starts tracebloc again):'
   Hint '  wsl --shutdown'
+  Hint "  Start-ScheduledTask -TaskName $KeepaliveTaskName"
 }
 
 # This machine's CPU cores as Windows counts them, which is what WSL gives its VM.

@@ -1525,6 +1525,11 @@
               "type": "boolean",
               "description": "Whether `prodDigestServiceDb` applies on this secure environment. Default true = pin on prod only; staging carries env.CLIENT_ENV=stg and keeps floating on `tag`. Set false on a canary prod secure environment to float it while the rest of the fleet stays pinned."
             },
+            "autoRefresh": {
+              "type": "boolean",
+              "description": "DEPRECATED and ignored: whether image-refresh re-pinned the ingestor. image-refresh no longer handles the ingestor image. Nothing reads it; accepted only so a release that stored it still renders.",
+              "deprecated": true
+            },
             "ackDrift": {
               "type": "object",
               "description": "DEPRECATED and ignored: the acknowledged-drift hold that kept the retired `prodDigest` pin behind the `channelTags.prod` float. Nothing reads it; accepted only so a release that stored it still renders.",
@@ -1985,7 +1990,7 @@
     },
     "autoUpgrade": {
       "type": "object",
-      "description": "Self-upgrade CronJob. Polls the helm repo at autoUpgrade.repoUrl daily and runs `helm upgrade --reuse-values` when a newer chart version is published. Disable to keep the release pinned to its install-time chart version.",
+      "description": "Self-upgrade CronJob. Polls the helm repo at autoUpgrade.repoUrl daily and runs `helm upgrade --reset-then-reuse-values` when a newer chart version is published. Disable to keep the release pinned to its install-time chart version.",
       "properties": {
         "pinClusterDeletes": {
           "type": "boolean",
@@ -2265,6 +2270,11 @@
             }
           },
           "additionalProperties": false
+        },
+        "ingestorResolveFailureThreshold": {
+          "type": "integer",
+          "description": "DEPRECATED and ignored: how many failed ingestor digest lookups in a row failed the job. image-refresh no longer looks up the ingestor's digest. Nothing reads it; accepted only so a release that stored it still renders.",
+          "deprecated": true
         },
         "suspend": {
           "type": "boolean",
@@ -2619,6 +2629,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "0 = retry forever, so the byte cap is the ONLY bound. Any positive value silently overrides it."
+        },
+        "authScheme": {
+          "type": "string",
+          "description": "DEPRECATED and ignored: the scheme of the Collector's Authorization header, removed when the Collector began to send through the egress gate. Nothing reads it; accepted only so a release that stored it still renders.",
+          "deprecated": true
         }
       },
       "additionalProperties": false

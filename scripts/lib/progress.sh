@@ -268,6 +268,41 @@ _tb_spin_reap() {
   return 0
 }
 
+# _tb_spin_say_survivors -- name what a reap could not end (_TB_SPIN_SURVIVORS), on stderr.
+_tb_spin_say_survivors() {
+  local _sv
+  for _sv in ${_TB_SPIN_SURVIVORS:-}; do
+    echo -e "  ${YELLOW}⚠ ${_sv#*:} (PID ${_sv%%:*}) is still running and may hold the package manager's lock — wait for it to exit (ps -p ${_sv%%:*}) before running the installer again.${RESET}" >&2
+  done
+}
+
+# tb_step_reap -- for the exit traps: end the step this shell still runs in the background
+# (spin's, _tb_bounded_bg's). bash starts it ignoring SIGINT, and it holds the install
+# lock, so a Ctrl-C alone leaves it changing the machine and the next run refused. TERM,
+# then TB_PM_KILL_GRACE before the KILL: apt or dnf finishes its transaction, and a second
+# Ctrl-C does not cut that short. What is still alive after it is named.
+tb_step_reap() {
+  local _pid _old _said="" _left=""
+  _old="$(trap -p INT TERM)"
+  for _pid in $(jobs -pr); do
+    [[ "$_pid" != "${SUDO_KEEPALIVE_PID:-}" ]] || continue
+    if [[ -z "$_said" ]]; then
+      _said=1
+      trap '' INT TERM
+      _tb_progress_end
+      echo ""
+      info "Stopping the step that was running. This can take a minute."
+    fi
+    _tb_spin_reap "$_pid" "${TB_PM_KILL_GRACE:-60}" 2>/dev/null || true
+    wait "$_pid" 2>/dev/null || true
+    _tb_spin_say_survivors
+    _left="${_left}${_TB_SPIN_SURVIVORS:+ $_TB_SPIN_SURVIVORS}"
+  done
+  [[ -n "$_said" ]] || return 0
+  _TB_SPIN_SURVIVORS="$_left"; trap - INT TERM; eval "$_old"
+  return 0
+}
+
 # ── Spinner — hides noisy command output behind an animated status line ──────
 #  Usage:  spin <pid> "Installing foo…" [deadline_seconds]
 #  Animates only through the progress-line gate above: with colour off it prints
@@ -356,16 +391,14 @@ spin_cmd_bounded() {
   local logfile; _tb_spin_logfile; logfile="$_TB_SPIN_LOG"
   "$@" >> "$logfile" 2>&1 &
   local pid=$!
-  local rc=0 _sv
+  local rc=0
   spin "$pid" "$msg" "$secs" "$grace" || rc=$?
   (( rc == 0 )) || _tb_live_hold
   if (( rc == 124 )); then
     echo -e "  ${RED}${BOLD}✖ ${msg} — timed out after ${secs}s${RESET}" >&2
     echo -e "  ${DIM}Last 10 lines of log:${RESET}" >&2
     tail -10 "$logfile" >&2
-    for _sv in ${_TB_SPIN_SURVIVORS:-}; do
-      echo -e "  ${YELLOW}⚠ ${_sv#*:} (PID ${_sv%%:*}) is still running and may hold the package manager's lock — wait for it to exit (ps -p ${_sv%%:*}) before running the installer again.${RESET}" >&2
-    done
+    _tb_spin_say_survivors
     _tb_live_resume
     return 124
   elif (( rc != 0 )); then
