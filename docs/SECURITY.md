@@ -494,12 +494,12 @@ EOF
 # Give the CNI a moment to program the per-pod policy (AWS VPC CNI in its
 # default "standard" mode allows a new pod all traffic until it reconciles),
 # then probe. -k so a cert error is not misread as a block.
-kubectl -n "$NS" run probe --rm -i --restart=Never   --image=curlimages/curl:8.20.0 --   sh -c 'sleep 15; curl --noproxy "*" -k -sS -m 5 -o /dev/null -w "%{http_code}\n" https://1.1.1.1; echo "exit=$?"'
+kubectl -n "$NS" run probe --rm -i --restart=Never   --image=curlimages/curl:8.20.0 --   sh -c 'sleep 15; curl --noproxy "*" -k -sS -m 5 -o /dev/null -w "http=%{http_code} connects=%{num_connects}\n" https://1.1.1.1; echo "exit=$?"'
 
 kubectl delete namespace "$NS"
 ```
 
-**It MUST fail to connect** (`exit=7` connection refused or `exit=28` timeout). If it prints an HTTP code — `200`, or any TLS-layer error meaning the TCP connect succeeded — **the CNI is not enforcing egress**: fix the CNI first (§5.1), because flipping the lockdown on this fleet would be cosmetic.
+**It MUST fail to connect** (`exit=7` connection refused, or `exit=28` timeout with `connects=0`). If it prints an HTTP code such as `http=200`, a TLS-layer error, or `connects=1` (even with `exit=28`), the TCP connect succeeded and **the CNI is not enforcing egress**: fix the CNI first (§5.1), because flipping the lockdown on this fleet would be cosmetic.
 
 Note the failure modes this probe shares with the `egress-enforcement` seal check: `exit=6` is a DNS failure (**inconclusive**, not a pass), and a connection refused against a host that simply *has nothing listening on :443* is a **false pass** — see §8.2.
 

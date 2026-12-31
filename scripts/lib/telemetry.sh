@@ -86,7 +86,7 @@ TB_TELEMETRY_EVENT_NAMES="install.run.succeeded install.run.failed install.run.c
 # compares; anything not in this list is reported as `unknown` rather than
 # passed through, because TRACEBLOC_CLIENT_STATE is a shell variable and a shell variable
 # is not a closed set until something closes it.
-TB_TELEMETRY_CLIENT_STATES="connected starting bad_creds image_pull image_pull_ca crash"
+TB_TELEMETRY_CLIENT_STATES="connected starting bad_creds image_pull image_pull_ca crash cluster_unreachable"
 
 # ── error.type vocabulary for the `install` domain (§8.4) ────────────────────
 # The spec's open question 1 says each emitter ticket proposes its own — so a
@@ -106,7 +106,7 @@ TB_TELEMETRY_CLIENT_STATES="connected starting bad_creds image_pull image_pull_c
 # is not lost by flattening it — tracebloc.install.phase is its own attribute on
 # the same record — and flattening is what makes the class countable as one
 # thing, which is the whole point of surfacing it.
-TB_TELEMETRY_ERROR_CLASSES="unexpected_exit_2 bad_credentials image_pull_failed image_pull_untrusted_ca crash_loop not_ready bootstrap_failed preflight_failed prerequisites_failed cluster_create_failed registration_failed helm_install_failed unclassified"
+TB_TELEMETRY_ERROR_CLASSES="unexpected_exit_2 bad_credentials image_pull_failed image_pull_untrusted_ca crash_loop not_ready cluster_unreachable bootstrap_failed preflight_failed prerequisites_failed cluster_create_failed registration_failed helm_install_failed unclassified"
 
 # ── Source-file vocabulary ───────────────────────────────────────────────────
 # The installer already records WHERE it died (errors.sh's _record_err), and
@@ -382,6 +382,7 @@ telemetry_error_class() {
     image_pull)    printf 'image_pull_failed';      return 0 ;;
     image_pull_ca) printf 'image_pull_untrusted_ca'; return 0 ;;
     crash)         printf 'crash_loop';             return 0 ;;
+    cluster_unreachable) printf 'cluster_unreachable'; return 0 ;;
     starting)      printf 'not_ready';              return 0 ;;
   esac
   case "$phase" in

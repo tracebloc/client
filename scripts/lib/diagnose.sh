@@ -330,7 +330,7 @@ run_diagnose() {
     if [[ "$(uname -s)" == "Darwin" ]]; then
       echo "ncpu=$(sysctl -n hw.ncpu 2>/dev/null)  memsize=$(sysctl -n hw.memsize 2>/dev/null)"
     else
-      echo "nproc=$(nproc 2>/dev/null)"; grep -i MemTotal /proc/meminfo 2>/dev/null
+      echo "nproc=$(unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null)"; grep -i MemTotal /proc/meminfo 2>/dev/null
     fi
     # A pipe on purpose. run_diagnose sets `set +e` at its top so
     # no step can abort the bundle, so the 141 the conversion guards against

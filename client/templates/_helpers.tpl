@@ -458,18 +458,17 @@ storage-class
 
 {{/*
   The access mode a release claim asks for, called as tracebloc.claimHostPath is.
-  A claim on a jobData PV asks for ReadWriteOnce, its PV's one mode, whatever
-  pvcAccessMode says: a claim that asks for a mode its PV does not offer never
-  binds, and the dataset, logs and resume claims would stay Pending (the installer
-  writes pvcAccessMode: ReadWriteOnce, but a dev-mode values file or a direct helm
-  install need not). Every other claim takes pvcAccessMode, or ReadWriteOnce on
-  hostPath and ReadWriteMany on a storage class, as before.
+  A claim on a chart PV (hostPath.enabled or jobData.path) asks for ReadWriteOnce,
+  its PV's one mode, whatever pvcAccessMode says: a claim that asks for a mode its
+  PV does not offer never binds and stays Pending (the installer writes
+  pvcAccessMode: ReadWriteOnce, but a dev-mode values file or a direct helm install
+  need not). A claim on a storage class takes pvcAccessMode, or ReadWriteMany.
 */}}
 {{- define "tracebloc.claimAccessMode" -}}
-{{- if and (include "tracebloc.claimHostPath" .) (include "tracebloc.jobDataPath" .root) -}}
+{{- if include "tracebloc.claimHostPath" . -}}
 ReadWriteOnce
 {{- else -}}
-{{- .root.Values.pvcAccessMode | default (ternary "ReadWriteOnce" "ReadWriteMany" ((default dict .root.Values.hostPath).enabled | default false)) -}}
+{{- .root.Values.pvcAccessMode | default "ReadWriteMany" -}}
 {{- end -}}
 {{- end -}}
 
@@ -804,6 +803,35 @@ tracebloc-resource-monitor-scc-{{ include "tracebloc.fullname" . }}
 */}}
 {{- define "tracebloc.imageRefreshName" -}}
 {{ include "tracebloc.fullname" . }}-image-refresh
+{{- end }}
+
+{{/*
+  tracebloc.refuseLongCronJobNames -- renders nothing, or fails the render when a
+  CronJob this release turns on would have a name over 52 characters. The API
+  server refuses such a name part-way through the install. It never shortens the
+  name (see tracebloc.fullname). Every CronJob template includes it, and it reads
+  all of them, so the limit it names is the one that lets the whole chart install.
+*/}}
+{{- define "tracebloc.refuseLongCronJobNames" -}}
+{{- $max := 52 -}}
+{{- $longest := "" -}}
+{{- $switch := "" -}}
+{{- if (.Values.autoUpgrade | default dict).enabled -}}
+{{-   $longest = include "tracebloc.autoUpgradeName" . -}}
+{{-   $switch = "autoUpgrade.enabled" -}}
+{{- end -}}
+{{- if include "tracebloc.imageRefreshEnabled" . -}}
+{{-   $name := include "tracebloc.imageRefreshName" . -}}
+{{-   if gt (len $name) (len $longest) -}}
+{{-     $longest = $name -}}
+{{-     $switch = "imageRefresh.enabled" -}}
+{{-   end -}}
+{{- end -}}
+{{- if gt (len $longest) $max -}}
+{{-   $fullname := include "tracebloc.fullname" . -}}
+{{-   $limit := sub $max (sub (len $longest) (len $fullname)) -}}
+{{-   fail (printf "the name %q (the release name, or fullnameOverride when it is set) is %d characters, and this install allows at most %d: the chart would create a CronJob named %q, and Kubernetes refuses a CronJob name over %d characters. Nothing was changed. Use a release name of at most %d characters, or set fullnameOverride to one. The names of an existing install cannot change: there, set %s to false instead." $fullname (len $fullname) $limit $longest $max $limit $switch) -}}
+{{- end -}}
 {{- end }}
 
 {{/*

@@ -529,7 +529,7 @@ _reconcile_adopted_client() {
     return 1
   fi
 
-  namespace="$_ns"
+  local _was="$namespace"; namespace="$_ns"
   # The last read before this run writes its stage into that release, as the one-client
   # guard's is on the install path (which an adopt returns ahead of): an earlier read that
   # was skipped (an API that did not answer) must not let this upgrade switch the stage. An
@@ -537,6 +537,8 @@ _reconcile_adopted_client() {
   declare -F _assess_stage_mismatch >/dev/null 2>&1 \
     || error "Refusing to reconcile: this installer build can't check the secure environment already here (stale bootstrap). Run the installer again."
   if _assess_stage_mismatch "$_ns" "$_rel"; then _assess_refuse_stage_mismatch; fi
+  _native_k3s_release_storage_moved "$_was"
+  _mac_node_storage_steps
   info "This machine already runs a secure environment — reconciling '${_rel}' (namespace '${_ns}') in place."
 
   _ensure_helm_runnable

@@ -102,14 +102,76 @@ _mysql_image_engine() {
 # 1.10.0 and 8.4 from it, so the values alone cannot tell.
 # Bounded (--request-timeout), and never logs: _mysql_engine_decision calls it.
 _release_mysql_engine() {
-  local ns="$1" img eng
-  [[ -n "$ns" ]] || return 0
-  img="$(kubectl get deployment mysql-client -n "$ns" --request-timeout=10s \
-    -o 'jsonpath={.spec.template.spec.containers[?(@.name=="mysql-client")].image}' 2>/dev/null)" || return 0
+  local img eng
+  img="$(_release_mysql_image "$1")"
   [[ -n "$img" ]] || return 0
   eng="$(_mysql_image_engine "$img")"
   case "$eng" in 5.7|8.4) echo "$eng" ;; *) echo unknown ;; esac
   return 0
+}
+
+# _release_mysql_image NS -- that image, as the Deployment names it; nothing when it
+# could not be read.
+_release_mysql_image() {
+  [[ -n "$1" ]] || return 0
+  kubectl get deployment mysql-client -n "$1" --request-timeout=10s \
+    -o 'jsonpath={.spec.template.spec.containers[?(@.name=="mysql-client")].image}' 2>/dev/null || return 0
+}
+
+# _values_mysql_image -- the images.mysqlClient keys of `helm get values` on STDIN, one
+# `key=value` line each (null and ~ are empty). A value that is not a plain image word
+# prints `unreadable`. Reads to EOF, so a producer is never SIGPIPE'd.
+_values_mysql_image() {
+  awk -v sq="'" '
+    /^[[:space:]]*(#|$)/ { next }
+    { match($0, /^ */); ind = RLENGTH }
+    ind == 0 { top = ($0 ~ /^images:[[:space:]]*$/); on = 0; next }
+    !top { next }
+    ind == 2 { on = ($0 ~ /^  mysqlClient:[[:space:]]*$/); next }
+    !on { next }
+    {
+      key = $0; sub(/^ */, "", key); sub(/:.*/, "", key)
+      v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
+      if (v == "null" || v == "~") v = ""
+      if (v ~ /^".*"$/ || (substr(v, 1, 1) == sq && v ~ (sq "$"))) v = substr(v, 2, length(v) - 2)
+      if (ind != 4 || key !~ /^(repository|tag|digest|digestRegistry)$/ || v !~ /^[A-Za-z0-9._:\/-]*$/) print "unreadable"
+      else print key "=" v
+    }
+  '
+}
+
+# _keep_release_mysql_image -- the release runs a MySQL image that names neither engine (a
+# custom pin, 8.0): set TB_MYSQL_IMAGE_KEPT to the images block its stored values carry, for
+# the values file, as the adopt reconcile keeps it by reusing them. Neither of this
+# installer's pins may replace it: they can refuse the data it wrote. The block must name
+# the image that runs, on the registry this run pulls from (a digest resolved on another
+# one is ignored by the chart, tracebloc.honouredPin); else the run stops by name, before helm.
+_keep_release_mysql_image() {
+  local ns="${existing_ns:-${namespace:-}}" rel img lines line keys="" want
+  local repository="" tag="8.4" digest="$TB_MYSQL_84_DEFAULT_DIGEST" pinned_on="ghcr.io" registry="${TRACEBLOC_IMAGE_REGISTRY:-}"
+  rel="${INSTALLED_CLIENT_RELEASE:-$ns}"; registry="${registry#*://}"
+  img="$(_release_mysql_image "$ns")"
+  # The stored values hold secrets: piped straight into the reader, never held.
+  lines="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$rel" -n "$ns" 2>/dev/null </dev/null | _values_mysql_image)" || lines=""
+  while IFS= read -r line; do
+    case "$line" in
+      repository=*)     repository="${line#*=}" ;;
+      tag=*)            tag="${line#*=}" ;;
+      digest=*)         digest="${line#*=}" ;;
+      digestRegistry=*) pinned_on="${line#*=}" ;;
+      *)                keys=""; break ;;
+    esac
+    keys+=$'\n'"    ${line%%=*}: \"${line#*=}\""
+  done <<<"$lines"
+  want="${repository:-tracebloc/mysql-client}:${tag:-prod}"
+  if [[ -n "$digest" && "$pinned_on" == "${registry:-ghcr.io}" ]]; then want="${want%:*}@${digest}"; fi
+  if [[ -z "$keys" || "$img" != */"$want" ]]; then
+    hint "To keep it, name it in the release's values (images.mysqlClient: repository, tag, digest, digestRegistry), then re-run. If it comes from a private registry, set TRACEBLOC_IMAGE_REGISTRY to that registry too."
+    hint "To replace it, set TB_MYSQL_ENGINE=8.4 or 5.7: only an engine that opens this release's data starts."
+    error "This machine's tracebloc release '${rel}' runs the MySQL image ${img:-(unreadable)}, and its stored values don't name that image for this run, so the run would replace it. The release was left as it was."
+  fi
+  TB_MYSQL_IMAGE_KEPT="images:"$'\n'"  mysqlClient:${keys}"
+  log "MySQL engine: this machine's tracebloc release runs ${img}, an image this installer does not know; it is kept."
 }
 
 # The format of a host mysql datadir, by the marker the chart's format guard
@@ -430,6 +492,18 @@ _native_k3s_release_storage() {
   return 0
 }
 
+# _native_k3s_release_storage_moved WAS -- the run moved from the namespace WAS to
+# `namespace`, where it found the client's release: the storage read for WAS says nothing
+# about it, so what that read kept is dropped and the release's own is read. The same
+# namespace reads nothing again.
+_native_k3s_release_storage_moved() {
+  [[ "${namespace:-}" != "$1" ]] || return 0
+  if [[ "${TB_HOSTPATH_KEPT:-}" == 1 && "${TB_STORAGE_MODE_SOURCE:-default}" != explicit ]]; then TB_STORAGE_MODE=node-local; fi
+  TB_RELEASE_STORAGE_READ=""; TB_HOSTPATH_KEPT=""; TB_HOSTPATH_ROOT=""; TB_HOSTPATH_DATASET=""
+  TRACEBLOC_JOB_DATA_KEPT=""; TRACEBLOC_JOB_DATA_KEPT_DIR=""
+  _native_k3s_release_storage
+}
+
 # _hostpath_paths_block -- the hostPath keys after `enabled: true` in the values file.
 # The node is the host, so the PVs name the host's own directories:
 # root is host_data_dir, datasetPath HOST_DATASET_DIR when one is set (unset, the
@@ -450,6 +524,9 @@ _hostpath_paths_block() {
 # carries the verdict:
 #   5.7|8.4 explicit      an explicit TB_MYSQL_ENGINE=<value>
 #   invalid <value>        TB_MYSQL_ENGINE is not auto|5.7|8.4
+#   5.7 existing-image     this machine's live release runs an image that names neither
+#                          engine: it is kept (_keep_release_mysql_image), and reads as
+#                          5.7 because nothing proves it runs natively on arm64
 #   8.4 sticky             this machine already opted into 8.4 (its values.yaml)
 #   8.4 existing-release   this machine's live release runs 8.4
 #   8.4 existing-datadir   this host's mysql datadir is 8.x-format (mysql.ibd)
@@ -465,6 +542,15 @@ _mysql_engine_decision() {
     auto) ;;
     *) echo "invalid ${requested}"; return 0 ;;
   esac
+  # An image this installer does not know is kept, whatever the values file or the
+  # datadir say: it is what runs on that data.
+  local fmt live=""
+  if [[ -n "${existing_id:-}" ]]; then
+    live="$(_release_mysql_engine "${existing_ns:-${namespace:-}}")"
+  fi
+  if [[ "$live" == "unknown" ]]; then
+    echo "5.7 existing-image"; return 0
+  fi
   # Sticky: an edge that opted into 8.4 stays there on every later re-run.
   # _values_pin_mysql_84 streams the file (never slurps it), skips comments, and
   # reads to EOF — it owns the structural-vs-window and SIGPIPE reasoning
@@ -498,11 +584,7 @@ _mysql_engine_decision() {
   # re-trigger the gate.
   #
   # The empty dirs _ensure_tracebloc_dirs just created don't count — only files.
-  local fmt live=""
   fmt="$(_host_mysql_datadir_format)"
-  if [[ -n "${existing_id:-}" ]]; then
-    live="$(_release_mysql_engine "${existing_ns:-${namespace:-}}")"
-  fi
   if [[ "$live" == "8.4" ]]; then
     echo "8.4 existing-release"; return 0
   fi
@@ -624,7 +706,9 @@ _resolve_mysql_engine() {
   # WHY, not just what: the arch gate below needs to name the real cause, and
   # "existing datadir" vs "you asked for 5.7" are different fixes.
   TB_MYSQL_ENGINE_REASON="$reason"
+  TB_MYSQL_IMAGE_KEPT=""
   case "${engine} ${reason}" in
+    "5.7 existing-image")   _keep_release_mysql_image ;;
     *" explicit")           log "MySQL engine: ${engine} (explicit TB_MYSQL_ENGINE)" ;;
     "8.4 sticky")           log "MySQL engine: 8.4 (kept from this machine's existing values.yaml)" ;;
     "8.4 fresh")            log "MySQL engine: 8.4 (fresh install on ${ARCH:-$(uname -m)} — native multi-arch engine)" ;;
@@ -694,6 +778,11 @@ _assert_engine_runs_on_this_arch() {
       hint "  ${remedy}"
       hint "Or start fresh on the native 8.4 engine — this needs BOTH the release AND its retained data removed. 'helm uninstall' alone is not enough: the MySQL volume is annotated 'helm.sh/resource-policy: keep', so it survives the uninstall, and 8.4 cannot open a 5.7-format datadir, which that retained volume may be (the next run resolves to 8.4 and fails the format guard after cluster setup). Delete the retained MySQL PVC (and any host data directory) as well before re-running."
       error "MySQL 5.7 (kept for the existing release) cannot run on ${ARCH} without amd64 emulation." ;;
+    existing-image)
+      warn "The tracebloc release installed here runs its own MySQL image, and this installer can't tell whether that image runs on ${ARCH}."
+      hint "If it does, set TRACEBLOC_ALLOW_ARM64=1 and re-run. If it is amd64-only, enable amd64 emulation, then re-run:"
+      hint "  ${remedy}"
+      error "The release's MySQL image can't be shown to run on ${ARCH} without amd64 emulation." ;;
     existing-datadir)
       warn "This host holds existing MySQL 5.7 data, so the install must keep the MySQL 5.7 engine — and that image is amd64-only."
       hint "This is a data-format constraint, not an architecture one: MySQL 8.4 runs natively on ${ARCH}, but it cannot open a 5.7-format datadir (MySQL upgrades only in stages, 5.7 → 8.0 → 8.4)."

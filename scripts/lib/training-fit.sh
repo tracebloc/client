@@ -35,8 +35,9 @@
 # 8 GiB (the WSL2 field case, and a default Docker Desktop VM — nothing could
 # ever schedule) and ~12% of a 64 GiB box. Precedence:
 #   1. TRACEBLOC_TRAINING_RESOURCES  (explicit install-time override)
-#   2. the installed release's current value — a `tracebloc resources set`
-#      choice must survive re-install, never be clobbered back to a default
+#   2. the installed release's current value, unless its provenance is `installer`
+#      — a `tracebloc resources set` choice must survive re-install, never be
+#      clobbered back to a default; a size this installer chose is 3 again
 #   3. sized to this machine: LARGEST node allocatable − platform overhead
 #      (~1 CPU / 3 GiB, the cli's constants; a pod schedules onto ONE node, so
 #      summing nodes would over-count)
@@ -57,7 +58,7 @@
 _cpu_to_milli() {
   local v="$1" whole frac
   case "$v" in
-    *m) case "${v%m}" in ''|*[!0-9]*) : ;; *) printf '%s' "${v%m}" ;; esac ;;
+    *m) case "${v%m}" in ''|*[!0-9]*) : ;; *) printf '%s' "$(( 10#${v%m} ))" ;; esac ;;
     *.*)
       # `.5` and `5.` are valid quantities (Kubernetes reads them as 0.5 and 5),
       # so either side of the dot may be empty but not both -- and a glob
@@ -70,7 +71,7 @@ _cpu_to_milli() {
       # whole is 0.
       printf '%s' "$(( 10#${whole:-0} * 1000 + 10#$frac ))" ;;
     ''|*[!0-9]*) : ;;
-    *) printf '%s' "$(( v * 1000 ))" ;;
+    *) printf '%s' "$(( 10#$v * 1000 ))" ;;
   esac
 }
 # k8s memory quantity -> bytes (binary Ki/Mi/Gi/Ti/Pi, decimal k/M/G/T/P, or
@@ -89,6 +90,7 @@ _mem_to_bytes() {
     *)                   n="$v" ;;
   esac
   case "$n" in ''|*[!0-9]*) return 0 ;; esac
+  n=$(( 10#$n ))   # a leading zero is not octal
   case "$v" in
     *Ki) printf '%s' "$(( n * 1024 ))" ;;
     *Mi) printf '%s' "$(( n * 1024 * 1024 ))" ;;
@@ -104,8 +106,11 @@ _mem_to_bytes() {
   esac
 }
 
-# ONE lookup of the installed release's carried training values, echoing
-# "<size>|<provenance>" or NOTHING.
+# ONE lookup of the installed release's carried training values. Three answers:
+# "<size>|<provenance>"; nothing with exit 0 when the release stores no size, or there
+# is no namespace or release (each read said so); exit 2, printing nothing, when a read
+# failed and it cannot be told. A failed read is never "nothing there": the caller
+# would replace a size a human set (_resolve_training_size_or_stop).
 #
 # The two used to be read by two independent `helm get values` calls. That is
 # fail-unsafe in BOTH directions, and each installer found a different half of
@@ -115,26 +120,28 @@ _mem_to_bytes() {
 # installer-sized edge was PERMANENTLY STRANDED as a deliberate choice, the very
 # outcome scope bullet 4 exists to prevent.
 #
-# One lookup removes both: either it succeeds and the size and the marker come
-# from the same read, or it fails and NOTHING is carried, so the caller machine-
-# sizes and `installer` is then the correct verdict. They cannot disagree.
+# One lookup removes both: the size and the marker come from the same read, so
+# they cannot disagree.
 #
 # Handles both the quoted form our values file writes and the unquoted form
 # helm re-serializes (`helm get values` strips quotes).
 # Provenance is normalised here: anything unrecognised, including absent, is
 # `unknown`, never a guess.
 _existing_training_values() {
-  local ns="${namespace:-}" out
+  local ns="${namespace:-}" out rc=0
   [[ -n "$ns" ]] || return 0
-  # helm get has no request timeout, so gate it behind a BOUNDED probe: a
-  # wedged API degrades to machine sizing / the static default instead of
-  # hanging values generation. A missing namespace also means there
-  # is no release to carry — skip the helm call entirely.
-  kubectl get namespace "$ns" --request-timeout=5s >/dev/null 2>&1 || return 0
+  # A missing namespace means there is no release to carry. Only the API server's own
+  # NotFound says so: "command not found" and a missing context do not.
+  out="$(kubectl get namespace "$ns" --request-timeout=5s 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    case "$out" in *"(NotFound)"*) return 0 ;; esac
+    log "Training size: whether namespace '$ns' exists cannot be told (kubectl exit $rc): ${out%%$'\n'*}"
+    return 2
+  fi
   # The stored values hold clientPassword and the chart's other secrets, so they are
   # read inside the pipe and never held: only the three keys below leave it. A trace
   # (bash -x, which the install log keeps) then shows "<size>|<provenance>", never
-  # the values. pipefail: a helm that fails carries nothing. The awk reads to EOF
+  # the values. pipefail: a helm that fails is seen as failed. The awk reads to EOF
   # (no early exit), so helm is never SIGPIPE'd into a false failure.
   #
   # READ RESOURCE_REQUESTS, FALL BACK TO RESOURCE_LIMITS.
@@ -158,7 +165,7 @@ _existing_training_values() {
   # Each key is its FIRST line, read whole; an empty RESOURCE_REQUESTS falls back to
   # LIMITS. No carried size prints nothing: nothing to attribute, the caller sizes
   # the machine.
-  out="$(set -o pipefail; helm get values "$ns" -n "$ns" 2>/dev/null </dev/null | awk '
+  out="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$ns" -n "$ns" 2>/dev/null </dev/null | awk '
     function val(   v) { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(sprintf("%c", 34), "", v); return v }
     /^[[:space:]]*RESOURCE_REQUESTS:/   && !sr { sr = 1; req = val() }
     /^[[:space:]]*RESOURCE_LIMITS:/     && !sl { sl = 1; lim = val() }
@@ -168,7 +175,12 @@ _existing_training_values() {
       if (size == "") exit
       if (prov != "installer" && prov != "user") prov = "unknown"
       printf "%s|%s", size, prov
-    }')" || return 0
+    }')" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    if [[ "$(_helm_release_listed "$ns" "$ns")" == no ]]; then return 0; fi
+    log "Training size: the stored values of release '$ns' cannot be read (helm exit $rc)."
+    return 2
+  fi
   printf '%s' "$out"
 }
 
@@ -177,7 +189,7 @@ _existing_training_values() {
 # because it is the tested, readable entry point.
 _existing_training_resources() {
   local v
-  v="$(_existing_training_values)"
+  v="$(_existing_training_values)" || return $?
   [[ -n "$v" ]] || return 0
   printf '%s' "${v%%|*}"
 }
@@ -531,14 +543,11 @@ _machine_training_ceiling() {
   return 0
 }
 
-# The installed release's RESOURCE_PROVENANCE (nested under env:), or nothing.
-# Same awk shape as _existing_training_resources — `helm get values` strips the
-# quotes our values file writes.
 # The installed release's RESOURCE_PROVENANCE, or nothing. Thin reader over the
 # same shared lookup, so it can never disagree with the size beside it.
 _existing_training_provenance() {
   local v
-  v="$(_existing_training_values)"
+  v="$(_existing_training_values)" || return $?
   [[ -n "$v" ]] || return 0
   printf '%s' "${v##*|}"
 }
@@ -558,9 +567,8 @@ _existing_training_provenance() {
 # Why provenance is needed at all: RESOURCE_* has no unset state once helm's
 # --reset-then-reuse-values has seen it, so an installer-written value and a
 # deliberate `tracebloc resources set` are indistinguishable once the value
-# differs from the historic literal. Without a marker, any future ladder that
-# re-derives sizes would silently overrule human choices. With one, it can
-# re-derive `installer` values and leave the rest alone.
+# differs from the historic literal. With the marker, an `installer` size is worked
+# out again on every run, so it follows the machine, and the rest is left alone.
 _resolve_training_size() {
   _TB_TRAINING_SIZE=""
   _TB_TRAINING_PROVENANCE=""
@@ -570,6 +578,9 @@ _resolve_training_size() {
   # emitted from this function would corrupt every one of them.
   _TB_TRAINING_UNDERSIZED=0
   _TB_TRAINING_UNSCHEDULABLE=0
+  # Set when what the installed release stores could not be read: the size below may
+  # then replace a human's, so the caller decides (_resolve_training_size_or_stop).
+  _TB_TRAINING_UNREAD=0
 
   # 1. An explicit install-time override IS a human choice, same as the CLI's.
   if [[ -n "${TRACEBLOC_TRAINING_RESOURCES:-}" ]]; then
@@ -580,8 +591,8 @@ _resolve_training_size() {
 
   # ONE lookup, both fields — see _existing_training_values. Calling the two
   # readers separately here would reintroduce exactly the split this fixes.
-  local carried prev prev_prov
-  carried="$(_existing_training_values)"
+  local carried prev prev_prov ours_before=""
+  carried="$(_existing_training_values)" || { carried=""; _TB_TRAINING_UNREAD=1; }
   prev="${carried%%|*}"
   [[ -n "$carried" ]] || prev=""
   # The historic static default was the ABSENCE of a choice, not a choice —
@@ -592,23 +603,20 @@ _resolve_training_size() {
   # pin — and precedence step 2 says that choice must survive re-install, so the
   # gate must not re-derive it. A field install predating the floor still carries the
   # 8Gi literal; that is what this recognises as a non-choice and re-sizes.
+  # A marker beside it does not change that (fixtures/installer_parity.json).
+  prev_prov="${carried##*|}"
   if [[ -n "$prev" && "$prev" != "$_TRAINING_DEFAULT_HISTORIC" ]]; then
-    _TB_TRAINING_SIZE="$prev"
-    prev_prov="${carried##*|}"
-    case "$prev_prov" in
-      installer|user)
-        # A marker already on the release is authoritative — preserve it, or a
-        # re-install would quietly downgrade a `user` choice to `unknown`.
-        _TB_TRAINING_PROVENANCE="$prev_prov"
-        ;;
-      *)
-        # Carried forward from before this key existed. We genuinely cannot tell
-        # who set it, and saying so is better than guessing: consumers treat
-        # `unknown` as `user` and leave it alone.
-        _TB_TRAINING_PROVENANCE="unknown"
-        ;;
-    esac
-    return 0
+    if [[ "$prev_prov" == installer ]]; then
+      # Ours: sized again below. Kept only for a machine that cannot be read now.
+      ours_before="$prev"
+    else
+      # `user` is preserved, never downgraded. Anything else is from before this key
+      # existed: we cannot tell who set it, and consumers treat `unknown` as `user`.
+      _TB_TRAINING_SIZE="$prev"
+      _TB_TRAINING_PROVENANCE=unknown
+      if [[ "$prev_prov" == user ]]; then _TB_TRAINING_PROVENANCE=user; fi
+      return 0
+    fi
   fi
 
   # 2. Sized to this machine, or 3. the static default — both are OUR choice.
@@ -633,13 +641,60 @@ _resolve_training_size() {
       ;;
     *)
       # We could not read the cluster (no kubectl, a wedged API, or nothing
-      # parseable). Keep the historical default and stay SILENT about machine
-      # size: we never measured it, so any claim about it would be invented.
-      _TB_TRAINING_SIZE="$_TRAINING_DEFAULT"
+      # parseable). Keep the size we chose before, else the default, and stay SILENT
+      # about machine size: we never measured it, so any claim would be invented.
+      _TB_TRAINING_SIZE="${ours_before:-$_TRAINING_DEFAULT}"
       ;;
   esac
   _TB_TRAINING_PROVENANCE="installer"
   return 0
+}
+
+# _resolve_training_size_or_stop CLIENT_ID -- the resolution, for the values about to
+# replace the release's. CLIENT_ID is the client the one-client guard found here: while
+# there is one and its size cannot be read, ask once more, then stop, as going on would
+# replace a size a human set. With none there is no size to lose.
+_resolve_training_size_or_stop() {
+  _resolve_training_size
+  if [[ -z "$1" ]] || (( _TB_TRAINING_UNREAD == 0 )); then return 0; fi
+  sleep 3
+  _resolve_training_size
+  if (( _TB_TRAINING_UNREAD == 0 )); then return 0; fi
+  tb_fail_next "The secure environment here was left as it was. It's safe to run the installer again:"
+  error_said "Couldn't read this secure environment's training size" \
+    "Refusing to replace the installed release's training size: its stored values could not be read. Re-run when the cluster answers, or set TRACEBLOC_TRAINING_RESOURCES=cpu=N,memory=MGi yourself."
+}
+
+# _refuse_bad_training_override -- validate_config's check of TRACEBLOC_TRAINING_RESOURCES,
+# before anything is installed: comma-separated key=value pairs with exactly one cpu and
+# one memory, both quantities the readers above take and above zero. Memory needs its
+# unit: a bare 16 is 16 bytes, which fits every machine. The first case also keeps
+# quotes, newlines and globs out of the loop and out of the values file.
+_refuse_bad_training_override() {
+  if ! _training_override_ok "${TRACEBLOC_TRAINING_RESOURCES:-}"; then
+    error "TRACEBLOC_TRAINING_RESOURCES must look like cpu=4,memory=16Gi, with memory a whole number and a unit such as Mi or Gi (got '${TRACEBLOC_TRAINING_RESOURCES:-}')"
+  fi
+}
+_training_override_ok() {
+  local size="$1" pair val milli="" bytes=""
+  case "$size" in *[!A-Za-z0-9_./=,[:blank:]-]*|*,) return 1 ;; esac
+  local IFS=,
+  for pair in $size; do
+    pair="${pair#"${pair%%[![:space:]]*}"}"; pair="${pair%"${pair##*[![:space:]]}"}"
+    val="${pair#*=}"
+    if [[ "$pair" != ?*=?* || "$val" == *=* ]]; then return 1; fi
+    case "$pair" in
+      [Cc][Pp][Uu]=*)
+        [[ -z "$milli" ]] || return 1
+        milli="$(_cpu_to_milli "$val")"
+        [[ "$milli" =~ ^[1-9][0-9]*$ ]] || return 1 ;;
+      [Mm][Ee][Mm][Oo][Rr][Yy]=*)
+        [[ -z "$bytes" && "$val" == *[!0-9]* ]] || return 1
+        bytes="$(_mem_to_bytes "$val")"
+        [[ "$bytes" =~ ^[1-9][0-9]*$ ]] || return 1 ;;
+    esac
+  done
+  [[ -n "$milli" && -n "$bytes" ]]
 }
 
 # The per-run training size for the generated values ("cpu=N,memory=MMi").
@@ -686,7 +741,7 @@ _compute_preview() {
     _resolve_training_size
     _fit_training_envelope
     case "${_TB_FIT_VERDICT:-}" in refused|unverified) exit 0 ;; esac
-    (( ${_TB_TRAINING_UNSCHEDULABLE:-0} == 0 )) || exit 0
+    (( ${_TB_TRAINING_UNSCHEDULABLE:-0} == 0 && ${_TB_TRAINING_UNREAD:-0} == 0 )) || exit 0
     _envelope_display "$_TB_TRAINING_SIZE"
   ) 2>>"${LOG_FILE:-/dev/null}" || true
 }

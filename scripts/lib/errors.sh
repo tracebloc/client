@@ -381,6 +381,9 @@ install_cleanup() {
   if [[ -n "${TB_ERR_CODE:-}" ]]; then
     log "FAILED at ${TRACEBLOC_ERR_LOC} — exit ${TB_ERR_CODE} — command: ${TB_ERR_CMD}"
   fi
+  # The macOS login item this run unloaded, loaded again before the next line asks whether
+  # an earlier install's item keeps the node running.
+  if declare -F _mac_ct_resume_agent >/dev/null 2>&1; then _mac_ct_resume_agent; fi
   # A run that ends before its outcome (TRACEBLOC_CLIENT_STATE) stops the macOS node it started.
   if [[ $exit_code -ne 0 && -z "${TRACEBLOC_CLIENT_STATE:-}" ]] && declare -F _mac_ct_stop_run_node >/dev/null 2>&1; then
     _mac_ct_stop_run_node

@@ -242,7 +242,8 @@ _mac_ct_unpack() {
   local pkg="$1" dest="$2" junk="${3:-}" home stage why
   home="${dest%/*}"
   mkdir -p "$home" || { _mac_ct_drop "$junk"; error "Apple container: could not create ${home}."; }
-  stage="$(mktemp -d "${home}/.staging.XXXXXX")" \
+  # Beside DEST, so the rename stays on one disk; registered, so a Ctrl-C removes it.
+  TMPDIR="$home" tb_scratch_dir stage .staging \
     || { _mac_ct_drop "$junk"; error "Apple container: could not create a staging folder in ${home}."; }
   _bounded 300 pkgutil --expand-full "$pkg" "${stage}/expanded" >/dev/null 2>&1 \
     || { _mac_ct_drop "$stage" "$junk"; error "Apple container: pkgutil could not unpack ${pkg##*/}, so the runtime was not put in place. It's safe to re-run this installer."; }
@@ -255,13 +256,21 @@ _mac_ct_unpack() {
     || { _mac_ct_drop "$stage" "$junk"; error "Apple container: could not write the ${TB_MAC_CT_MARKER} marker in ${stage}."; }
   mv "${stage}/expanded/Payload" "$dest" \
     || { _mac_ct_drop "$stage" "$junk"; error "Apple container: could not move the checked runtime into ${dest}."; }
-  _mac_ct_drop "$stage"
+  tb_scratch_rm "$stage"
 }
 
 # _mac_ct_drop [DIR...] -- remove this run's own temporary folders; empty names are skipped.
 _mac_ct_drop() {
   local d
   for d in "$@"; do [[ -z "$d" ]] || rm -rf "$d"; done
+}
+
+# _mac_ct_sweep DIR NAME -- remove the NAME.* and NAME-* folders in DIR that an earlier run
+# left (killed, or from before they were registered). Only ones over a day old: a newer
+# one may be another run's, still in use. Never fails.
+_mac_ct_sweep() {
+  [[ -d "$1" ]] || return 0
+  find "$1" -mindepth 1 -maxdepth 1 -type d -name "${2}[.-]*" -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
 }
 
 # _mac_ct_ensure_runtime -- the pinned runtime, unpacked and checked, at
@@ -273,6 +282,7 @@ _mac_ct_drop() {
 _mac_ct_ensure_runtime() {
   local dest why tmp pkg
   dest="$(_mac_ct_install_root)" || error "Apple container: cannot tell where to unpack the runtime (above)."
+  _mac_ct_sweep "${dest%/*}" .staging
   if ! _mac_ct_pkg_due "$dest"; then
     if why="$(_mac_ct_check_marker "$dest")" && why="$(_mac_ct_check_binaries "$dest")"; then
       log "Apple container ${TRACEBLOC_APPLE_CONTAINER_VERSION}: reusing the checked runtime in ${dest}."
@@ -281,14 +291,14 @@ _mac_ct_ensure_runtime() {
     fi
     error "Apple container: ${dest} is already there, but ${why}. This installer does not delete it: move that folder out of the way yourself, then re-run."
   fi
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/tracebloc-container-XXXXXX")" || error "Apple container: could not create a temporary folder for the download."
+  tb_scratch_dir tmp tracebloc-container || error "Apple container: could not create a temporary folder for the download."
   _mac_ct_fetch_pkg "$tmp"
   pkg="${tmp}/$(_mac_ct_pkg_name)"
   if ! why="$(_mac_ct_check_pkg "$pkg")"; then
     rm -rf "$tmp"; error "$why"
   fi
   _mac_ct_unpack "$pkg" "$dest" "$tmp"
-  rm -rf "$tmp"
+  tb_scratch_rm "$tmp"
   tb_record_write apple-container "$TRACEBLOC_APPLE_CONTAINER_VERSION" "${dest%/*}"
   log "Apple container ${TRACEBLOC_APPLE_CONTAINER_VERSION}: unpacked and checked in ${dest}."
 }
@@ -409,6 +419,7 @@ _mac_ct_ensure_kernel() {
   why="$(_mac_ct_check_pins)" || error "$why"
   dir="$(_mac_ct_kernel_dir)" || error "Apple container: cannot tell where to keep the kernel (above)."
   file="$(_mac_ct_kernel_file "$dir")"
+  _mac_ct_sweep "$dir" .download
   if ! _mac_ct_kernel_due "$file"; then
     _verify_sha256 "$want" "$file" \
       || error "Apple container: the kept kernel ${file} no longer hashes to its pinned sha256. This installer does not delete it: move it out of the way yourself, then re-run."
@@ -419,7 +430,7 @@ _mac_ct_ensure_kernel() {
   token="$(_mac_ct_registry_token "$repo")" \
     || error "Apple container: ghcr.io gave no pull token for ${image}. Check that this machine can reach ghcr.io (behind a corporate proxy, set TRACEBLOC_CA_BUNDLE=/path/to/corporate-ca.pem), then re-run."
   mkdir -p "$dir" || error "Apple container: could not create ${dir}."
-  tmp="$(mktemp -d "${dir}/.download.XXXXXX")" || error "Apple container: could not create a download folder in ${dir}."
+  TMPDIR="$dir" tb_scratch_dir tmp .download || error "Apple container: could not create a download folder in ${dir}."
   retry 3 5 curl_secure -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
     -H "Authorization: Bearer ${token}" "$(_mac_ct_kernel_url)" -o "${tmp}/vmlinux" \
     || { rm -rf "$tmp"; error "Couldn't download the kernel for Apple container from ${image}. Check that this machine can reach ghcr.io and pkg-containers.githubusercontent.com, then re-run."; }
@@ -428,7 +439,7 @@ _mac_ct_ensure_kernel() {
   _verify_sha256 "$want" "${tmp}/vmlinux" \
     || { rm -rf "$tmp"; error "The kernel downloaded from ${image} does not match its pinned sha256 (${want}), so it was not used. Something between this machine and ghcr.io changed the file; re-run on a network that does not rewrite downloads."; }
   mv "${tmp}/vmlinux" "$file" || { rm -rf "$tmp"; error "Apple container: could not move the checked kernel into ${file}."; }
-  rm -rf "$tmp"
+  tb_scratch_rm "$tmp"
   TB_MAC_CT_KERNEL_FILE="$file"
 }
 
@@ -575,6 +586,9 @@ _mac_ct_start_system() {
       state="ours ${root} (another init image)"
     fi
   fi
+  # Anything but a system kept as it is: the login item would start it meanwhile. Step c
+  # loads the item again, once the node runs (_mac_ct_ensure_node).
+  [[ "$state" == "ours ${root}" ]] || _mac_ct_pause_agent
   if [[ "$state" == ours\ * && "$state" != "ours ${root}" ]]; then
     running="${state#ours }"; running="${running%% (*}"
     _bounded 120 "${running}/bin/container" system stop </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 \

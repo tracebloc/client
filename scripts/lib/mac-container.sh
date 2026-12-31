@@ -1068,6 +1068,8 @@ _tb_untraced__mac_ct_ensure_node() {
   _mac_ct_node_settle
   _mac_ct_node_argv "$name" "$image" "$cfg" "$kubelet" "$size" "$TB_MAC_CT_NODE_TOKEN" "${dir}/ca" "$casum"
   want="$(printf '%s\n' "${TB_MAC_CT_NODE_ARGV[@]}")"  # set-u-safe: _mac_ct_node_argv seeds it with the run verb
+  # Only a running node kept as it is leaves the login item loaded.
+  [[ -n "$running" && "$have" == "$want" && -z "$pchanged" ]] || _mac_ct_pause_agent
   if [[ "$state" == container ]]; then
     if [[ "$have" != "$want" || -n "$pchanged" ]]; then
       log "Apple container: the node's settings changed since it was created, so it is recreated on its volume ${name}; its data is kept."
@@ -1136,6 +1138,7 @@ _tb_untraced__mac_ct_ensure_node() {
     start) ;;
     *) since="" ;;
   esac
+  _mac_ct_resume_agent
   tb_record_write container-node "$name" "$(_mac_ct_home)"
   tb_live_next "Configuring your secure environment..."
   # A node this run did not start is Ready on its current status; one it started must

@@ -1882,9 +1882,12 @@ envelope, and an upgrade cannot move any edge's training size.
 
 | Value | Meaning |
 |---|---|
-| `installer` | sized to this machine at install time |
+| `installer` | sized to this machine by the installer, and sized again each time it re-runs with credentials |
 | `user` | an explicit `tracebloc resources set`, or a `TRACEBLOC_TRAINING_RESOURCES` install-time override |
 | `unknown` | carried forward from before this key existed — genuinely unattributable |
+
+If you set `RESOURCE_REQUESTS` / `RESOURCE_LIMITS` with Helm yourself, set
+`RESOURCE_PROVENANCE: user` beside them, so an installer re-run keeps your size.
 
 It renders only when the envelope itself is set, and defaults to `unknown` on
 any release that predates it.

@@ -503,8 +503,9 @@ pvc:
   logs: 10Gi
   data: 50Gi
 
-# -- PVC access mode (ReadWriteMany for dynamic, ReadWriteOnce for hostPath)
-# Override per-environment if needed
+# -- Access mode of the claims on a storage class (default ReadWriteMany).
+# A claim on a volume the chart makes (hostPath.enabled or jobData.path) is
+# always ReadWriteOnce, the one mode that volume offers, whatever this says.
 # pvcAccessMode: ReadWriteMany
 
 

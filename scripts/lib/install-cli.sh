@@ -16,9 +16,10 @@
 #  After a connected install, setup_example_use_case has that CLI set up the
 #  account's example use case (`tracebloc data ingest --example`), also non-fatal.
 #
-#  NON-FATAL by design: this runs AFTER the client is already connected, so a
-#  CLI-install hiccup must warn and move on — it must never turn a successful
-#  "Connected to tracebloc" into a failed install. Every path returns 0, and
+#  NON-FATAL by design: this runs in step b, BEFORE any cluster exists, and an
+#  install with a supplied credential needs no CLI, so a CLI-install hiccup must
+#  warn and move on; the browser sign-in is where a missing CLI stops the run
+#  (provision.sh). Every path returns 0, and
 #  detection does NOT rely on the caller's `set -o pipefail` (we download to a
 #  temp file and check each step explicitly rather than `curl | sh`).
 #  The one exit is require_tracebloc_cli_floor, run after it: a CLI left below
@@ -91,6 +92,11 @@ _cli_usable_in_launch_shell() {
   _cli_at_system_dir "${1:-}" || _cli_on_launch_path "${1:-}"
 }
 
+# _cli_resolves_in_launch_shell -- _cli_usable_in_launch_shell for the tracebloc PATH finds.
+_cli_resolves_in_launch_shell() {
+  has tracebloc && _cli_usable_in_launch_shell "$(command -v tracebloc 2>/dev/null)"
+}
+
 # _cli_reported_path OUTFILE -> the binary the CLI's own installer says it
 # installed: the path on the last "tracebloc CLI installed: <path>" line of its
 # captured output (cli's install.sh prints it as the final step, with a
@@ -139,12 +145,14 @@ _cli_rc_for_shell() {
 }
 
 # The shell-correct line a fish user must add differs (no POSIX `export`).
+# The folder is the one this run's CLI is in; the fallback when no path was reported.
 _cli_path_export_line() {
-  local sh_name; sh_name="$(basename "${SHELL:-/bin/sh}")"
+  local sh_name dir="$TRACEBLOC_CLI_FALLBACK_BIN"; sh_name="$(basename "${SHELL:-/bin/sh}")"
+  if [[ -n "${TRACEBLOC_CLI_BIN:-}" ]]; then dir="${TRACEBLOC_CLI_BIN%/*}"; fi
   if [[ "$sh_name" == "fish" ]]; then
-    echo "fish_add_path \"${TRACEBLOC_CLI_FALLBACK_BIN}\""
+    echo "fish_add_path \"${dir}\""
   else
-    echo "export PATH=\"${TRACEBLOC_CLI_FALLBACK_BIN}:\$PATH\""
+    echo "export PATH=\"${dir}:\$PATH\""
   fi
 }
 
@@ -155,20 +163,46 @@ _cli_path_export_line() {
 #   1. login shell    ("$SHELL" -lic)  → ~/.profile / ~/.zprofile / ~/.bash_profile
 #   2. non-login shell ("$SHELL" -ic)  → ~/.bashrc / ~/.zshrc
 # A pass requires BOTH (it catches "works in my login shell, missing in a plain
-# `bash` subshell"). Indirected into its own function so the bats suite can stub
-# it without spawning real shells. Never fatal: returns non-zero on "not found".
+# `bash` subshell"). Its own function so the bats suite can stub it.
+# THREE OUTCOMES: 0 found, 1 not found, 2 could not tell (a startup file outlasted
+# SECONDS, default 10, or ended the shell before the lookup).
 _cli_on_fresh_path() {
-  local shell_bin="${SHELL:-/bin/sh}"
-  "$shell_bin" -lic 'command -v tracebloc' >/dev/null 2>&1 || return 1
-  "$shell_bin" -ic  'command -v tracebloc' >/dev/null 2>&1 || return 1
-  return 0
+  local out rc=0
+  out="$(mktemp)" || return 2
+  _cli_probe_shell "${1:-10}" "$out" -lic || rc=$?
+  if [[ "$rc" -eq 0 ]]; then _cli_probe_shell "${1:-10}" "$out" -ic || rc=$?; fi
+  rm -f "$out"
+  return "$rc"
+}
+
+# _cli_probe_shell SECONDS OUTFILE FLAGS -> one of _cli_on_fresh_path's two lookups, same
+# outcomes. It runs the user's own startup files, so:
+#   - stdin is /dev/null (_bounded_capture's) and the shell gets a session with no terminal
+#     (setsid; perl on a Mac, which has no setsid). A `read` there, from stdin or
+#     /dev/tty, fails instead of waiting, and a shell cut at the deadline cannot leave the
+#     terminal to a dead process group, which would suspend the installer's next prompt;
+#   - _bounded_capture, not _bounded: an interactive bash ignores timeout(1)'s TERM;
+#   - PATH is the launch PATH: the installer's own finds a CLI a new terminal does not;
+#   - status 0 alone is no answer: `exec fish` in a startup file ends 0 with the lookup
+#     never run. Found needs the path `command -v` prints.
+_cli_probe_shell() {
+  local secs="$1" out="$2" rc=0
+  set -- env PATH="${TRACEBLOC_LAUNCH_PATH:-$PATH}" "${SHELL:-/bin/sh}" "$3" 'command -v tracebloc'
+  if has setsid; then set -- setsid "$@"
+  elif has perl; then set -- perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' "$@"; fi
+  _bounded_capture "$secs" "$out" "$@" || rc=$?
+  case "$rc" in
+    0) if grep -q tracebloc "$out"; then return 0; fi; return 2 ;;
+    124) return 2 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Post-install self-verification. Proves the CLI is actually usable from
 # a fresh terminal and prints a VERIFIED next command — or, if a new shell would
 # NOT find it, the EXACT shell-correct PATH fix instead of a vague "open a new
-# terminal". ALWAYS returns 0: the client is connected by Step 5, so a CLI
-# verification hiccup must never abort an otherwise-successful install.
+# terminal". ALWAYS returns 0: a CLI verification hiccup must never abort an
+# otherwise-good install.
 # _cli_version_short prints the bare semver from `tracebloc version`
 # ("tracebloc 0.9.3 (…)" → "0.9.3"). Cosmetic only — empty if the CLI isn't
 # runnable or the format changes, so callers guard with ${ver:+…}.
@@ -187,7 +221,10 @@ _cli_first_install_next_step() {
 }
 
 _verify_tracebloc_cli() {
-  if _cli_on_fresh_path; then
+  # Could not tell (2) passes only on what is known without the user's startup files: the
+  # CLI is on the launch shell's PATH. Otherwise the PATH fix below, worded as an "if".
+  local fresh=0; _cli_on_fresh_path || fresh=$?
+  if [[ "$fresh" -eq 0 ]] || { [[ "$fresh" -eq 2 ]] && _cli_resolves_in_launch_shell; }; then
     # A brand-new terminal resolves tracebloc — the rc PATH edit persisted. But
     # `_cli_on_fresh_path` spawns FRESH shells; the caller's CURRENT shell may
     # predate that edit. When the binary lands in ~/.local/bin, the shell that
@@ -204,13 +241,14 @@ _verify_tracebloc_cli() {
     # PATH-fix guidance it must give when even a new shell can't find it (case B,
     # the outer fall-through below).
     TRACEBLOC_CLI_ON_FRESH_PATH=1
+    if [[ "$fresh" -ne 0 ]]; then TRACEBLOC_CLI_ON_FRESH_PATH=""; fi   # not checked: claim neither
     local ver; ver="$(_cli_version_short)"
     # Whether the summary's CTA + this step may say "run it NOW" vs "open a new
     # terminal" — gate on WHERE the CLI landed, not `has tracebloc` (this process's
     # PATH was mutated with ~/.local/bin by install.sh, so it resolves the CLI even
     # when the user's returning shell won't). Only a system dir is unconditionally
     # on that shell's PATH.
-    if has tracebloc && _cli_usable_in_launch_shell "$(command -v tracebloc 2>/dev/null)"; then
+    if _cli_resolves_in_launch_shell; then
       TB_CLI_USABLE_NOW=1
       # Usable right now AND in new terminals — the fully-clean verdict, collapsed
       # to ONE line (old→new when this was an update), so the step shows a single
@@ -245,11 +283,17 @@ _verify_tracebloc_cli() {
   # CTA must point at the PATH fix below, NOT "open a new terminal".
   TB_CLI_USABLE_NOW=0
   TRACEBLOC_CLI_ON_FRESH_PATH=0
+  local how="put it on your PATH:"
+  if [[ "$fresh" -eq 2 ]]; then
+    TRACEBLOC_CLI_ON_FRESH_PATH=""
+    how="if a new terminal does not find it, put it on your PATH:"
+    log "Could not check whether a new terminal finds the tracebloc CLI: the shell's startup files did not let the lookup run."
+  fi
   # `|| true` so a hiccup in rc-resolution can't trip the orchestrator's set -e.
   local rc; rc="$(_cli_rc_for_shell || true)"
   local export_line; export_line="$(_cli_path_export_line || true)"
   local sh_name; sh_name="$(basename "${SHELL:-/bin/sh}")"
-  success "tracebloc CLI installed — put it on your PATH:"
+  success "tracebloc CLI installed — ${how}"
   if [[ "$sh_name" == "fish" ]]; then
     # fish_add_path persists (a universal var) AND applies to this shell — no
     # `source` needed, unlike a POSIX rc edit.
@@ -283,6 +327,16 @@ _cli_download_installer() {
   done
 }
 
+# _cli_not_installed WHAT -- the one warning for a CLI step b could not install. No
+# cluster exists yet, so it says what the install does next, never that anything is set up.
+_cli_not_installed() {
+  if has tracebloc || [[ -x "${HOME:-}/.local/bin/tracebloc" ]]; then
+    warn "$1 — keeping the tracebloc CLI already here."
+  else
+    warn "$1 — the install goes on, but signing in with your browser needs the CLI."
+  fi
+}
+
 install_tracebloc_cli() {
   # No step framing here: this is called from provision_client (Step 3) on the
   # browser-auth path and, non-fatally, on the dual-mode path — the caller owns
@@ -307,35 +361,35 @@ install_tracebloc_cli() {
   # install.sh prepends ~/.local/bin to THIS process, which would false-positive a
   # ~/.local/bin install the returning shell can't yet see.
   # shellcheck disable=SC2034  # consumed cross-file by summary.sh (_cli_runnable_now)
-  if has tracebloc && _cli_usable_in_launch_shell "$(command -v tracebloc 2>/dev/null)"; then
+  if _cli_resolves_in_launch_shell; then
     TB_CLI_USABLE_NOW=1
   else
     TB_CLI_USABLE_NOW=0
   fi
 
   local installer
-  installer="$(mktemp)" || { warn "Couldn't install the tracebloc CLI (no temp dir) — your secure environment is set up fine."; return 0; }
+  installer="$(mktemp)" || { _cli_not_installed "Couldn't install the tracebloc CLI (no temp dir)"; return 0; }
 
   # 1) Download the released installer. A failure here is a download problem,
   #    distinct from an install problem below.
   # Retried and bounded by _cli_download_installer.
   if ! _cli_download_installer "$installer"; then
-    warn "Couldn't download the tracebloc CLI installer — your secure environment is set up fine."
+    _cli_not_installed "Couldn't download the tracebloc CLI installer"
     hint "Install it later:  curl -fsSL ${TRACEBLOC_CLI_INSTALL_URL} | sh"
     rm -f "$installer"
     return 0
   fi
   # Fail closed: an empty pin or other bytes than the pinned installer's are not run.
   if ! _verify_sha256 "$TB_CLI_INSTALL_SH_SHA256" "$installer"; then
-    warn "The tracebloc CLI installer downloaded from ${TRACEBLOC_CLI_INSTALL_URL} does not match its pinned sha256 (${TB_CLI_INSTALL_SH_SHA256:-none}), so it was not run — your secure environment is set up fine."
+    _cli_not_installed "The tracebloc CLI installer downloaded from ${TRACEBLOC_CLI_INSTALL_URL} does not match its pinned sha256 (${TB_CLI_INSTALL_SH_SHA256:-none}), so it was not run"
     hint "Something between this machine and GitHub changed the file. Re-run on a network that does not rewrite downloads."
     rm -f "$installer"
     return 0
   fi
 
   # 2) Run it behind a transient spinner (output → install log to keep the screen
-  #    clean). Drive `spin` DIRECTLY rather than `spin_cmd`: this step is NON-FATAL
-  #    (the client is already connected), but spin_cmd prints a hard red "✖ …" plus
+  #    clean). Drive `spin` DIRECTLY rather than `spin_cmd`: this step is NON-FATAL,
+  #    but spin_cmd prints a hard red "✖ …" plus
   #    a 10-line log dump on failure — which would make a recoverable CLI hiccup
   #    look like a hard failure and reintroduce exactly the noisy output this step
   #    avoids. We surface the failure softly below instead. The CLI installer
@@ -387,7 +441,7 @@ install_tracebloc_cli() {
     # (or a shell-correct PATH fix). Non-fatal — always returns 0.
     _verify_tracebloc_cli
   else
-    warn "Couldn't install the tracebloc CLI automatically — your secure environment is set up fine."
+    _cli_not_installed "Couldn't install the tracebloc CLI automatically"
     hint "Install it later:  curl -fsSL ${TRACEBLOC_CLI_INSTALL_URL} | sh"
   fi
 

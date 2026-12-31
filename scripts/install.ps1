@@ -463,9 +463,11 @@ function Get-OptionalWithTicks {
 # Resolve a usable cosign into a path. Prefer one already on PATH; else fetch the
 # pinned release binary for this OS/arch from the cosign GitHub release and verify
 # it against its published checksums before use (a cosign we can't vouch for is no
-# better than no cosign). Returns the cosign path, or $null on failure.
+# better than no cosign). Returns the cosign path, or $null on failure, with
+# $script:CosignNotFetched saying whether a download that did not come through was why.
 function Resolve-Cosign {
   param([string]$TmpDir)
+  $script:CosignNotFetched = $false
   $onPath = Get-Command cosign -ErrorAction SilentlyContinue
   if ($onPath) { return $onPath.Source }
 
@@ -496,6 +498,7 @@ function Resolve-Cosign {
 
   # The checksums first (a few KB): they vouch for a handed-down cosign too.
   if (-not (Get-Optional "$base/cosign_checksums.txt" $sums)) {
+    $script:CosignNotFetched = ($script:FetchStatus -ne '404')   # a 404 is an answer, not the network
     Log "cosign bootstrap: the checksums download failed (status $($script:FetchStatus), $($script:FetchTries) attempt(s)): $($script:FetchError)"
     return $null
   }
@@ -546,6 +549,7 @@ function Resolve-Cosign {
   Show-Live -Keep "Downloading what checks tracebloc's signature (180 MB, a few minutes on a slow network)..."
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   if (-not (Get-OptionalWithTicks "$base/$asset" $bin)) {
+    $script:CosignNotFetched = $true
     Log "cosign bootstrap: the cosign download failed after $([math]::Round($sw.Elapsed.TotalSeconds))s: $($script:FetchError)"
     return $null
   }
@@ -689,6 +693,9 @@ function Confirm-ManifestSignature {
       Warn "Proceeding on checksum-only integrity. Not for production."
       return
     }
+    if ($script:CosignNotFetched) {
+      Stop-Setup -What "Couldn't check that this release is signed by tracebloc" -Next $CheckNetworkNext -Reason ("cosign, which checks the installer's signature, couldn't be downloaded, so the installer was not run. " + (Get-FetchRefusalCause ''))
+    }
     Stop-Setup -What "Couldn't check that this release is signed by tracebloc" -Next "Install cosign (https://docs.sigstore.dev/cosign/installation/), then run the installer again:" -Reason "cosign is required to verify the installer's signature and couldn't be found or bootstrapped. Refusing to fall back to an unauthenticated, same-channel checksum. Fix: install cosign (https://docs.sigstore.dev/cosign/installation/) and re-run, or for local development only set `$env:TRACEBLOC_ALLOW_UNVERIFIED = '1'`."
   }
 
@@ -825,6 +832,14 @@ function Assert-WslWindowsBuild {
   }
 }
 
+# Assert-64BitProcess -- a 32-bit PowerShell ("Windows PowerShell (x86)") is refused by
+# name: its System32 is SysWOW64, which has no wsl.exe, so nothing after this could work.
+function Test-64BitProcess { return [Environment]::Is64BitProcess }
+function Assert-64BitProcess {
+  if (Test-64BitProcess) { return }
+  Stop-Setup -What "This is the 32-bit PowerShell $Dot tracebloc needs the 64-bit one" -Next 'Open "Windows PowerShell", not "Windows PowerShell (x86)", then run the installer again:' -Reason 'This installer was run in a 32-bit PowerShell, which cannot reach WSL. Nothing was changed. Open the 64-bit one ("Windows PowerShell", not "Windows PowerShell (x86)"), then run the install again.'
+}
+
 # Assert-WindowsSubstrate -- Windows sets up one runtime, $WslSubstrate in the
 # tracebloc WSL distro. Any other TRACEBLOC_SUBSTRATE is refused by name, as the
 # shell installer refuses a runtime it cannot set up: never read as the distro, so
@@ -898,7 +913,16 @@ function Invoke-HostProbe {
   $psi.RedirectStandardError = $true
   $psi.RedirectStandardInput = $true
   $psi.CreateNoWindow = $true
-  try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return @{ Code = $null; Out = '' } }
+  # Invoke-CoreRun's switch (install-wsl.ps1): on a UTF-8 console 5.1 puts a byte-order mark
+  # ahead of STDIN, and sh takes it as part of the script's first word.
+  $restore = $null
+  try {
+    $enc = Get-ConsoleInputEncoding
+    if ($enc.GetPreamble().Length -gt 0) { Set-ConsoleInputEncoding -Encoding (New-Object System.Text.UTF8Encoding $false); $restore = $enc }
+  } catch { $null = $_ }
+  try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return @{ Code = $null; Out = '' } } finally {
+    if ($null -ne $restore) { try { Set-ConsoleInputEncoding -Encoding $restore } catch { $null = $_ } }
+  }
   try {
     $errTask = $p.StandardError.ReadToEndAsync()
     $outTask = $p.StandardOutput.ReadToEndAsync()
@@ -1050,14 +1074,14 @@ function Invoke-Bootstrap {
   if ($BootstrapArgs -and $BootstrapArgs.Count -gt 0) {
     Stop-Setup -What "The installer takes no arguments, and it was given: $($BootstrapArgs -join ' ')" -Next 'Run it again without them:' -Reason "This installer takes no arguments, and it was given: $($BootstrapArgs -join ' '). Nothing was changed. Run it again without them."
   }
-  # The runtime asked for, and the Windows floor, before anything is fetched.
+  # The runtime asked for, the Windows floor and a 64-bit shell, before anything is fetched.
   Assert-WindowsSubstrate
   Assert-WslWindowsBuild
+  Assert-64BitProcess
   if (Invoke-HostEarlyAnswer -DefaultRef $DefaultRef) { Complete-Bootstrap -Code 0; return }
 
   $allowUnverified = ($env:TRACEBLOC_ALLOW_UNVERIFIED -eq "1")
-  # The release pin is TRACEBLOC_REF alone and the branch override TRACEBLOC_BRANCH
-  # alone: the bash bootstrap's rule.
+  # TRACEBLOC_REF alone pins the release, TRACEBLOC_BRANCH alone a branch, as in install.sh.
   $refEnv    = $env:TRACEBLOC_REF
   $branchEnv = $env:TRACEBLOC_BRANCH
   $ref = Resolve-InstallRef -DefaultRef $DefaultRef -RefEnv $refEnv -BranchEnv $branchEnv -AllowUnverified $allowUnverified
@@ -1218,12 +1242,14 @@ function Remove-InstallerTemp {
 # window over the outcome; tracebloc.io/i.ps1 runs it as a child (-File), where only the
 # exit code reaches the caller. e2e reads that code (2 is the restart handoff).
 
+# PowerShell ISE's window is the person's editor, and its host has no console to ask.
+function Get-BootstrapHostName { return $Host.Name }
 # What this process was started with, and who is there to read it.
 function Get-BootstrapConsole {
   $redirected = $true
   try { $redirected = [Console]::IsOutputRedirected } catch { $null = $_ }
   return @{ Args = @([Environment]::GetCommandLineArgs()); Redirected = $redirected; Ci = [bool]$env:CI
-            ShellStays = ($env:TRACEBLOC_SHELL_STAYS -eq '1') }
+            ShellStays = ($env:TRACEBLOC_SHELL_STAYS -eq '1'); Ise = ((Get-BootstrapHostName) -eq 'Windows PowerShell ISE Host') }
 }
 
 # Does the shell go on after this script? Yes at a prompt someone opened; no when it was
@@ -1241,16 +1267,18 @@ function Test-ShellOutlivesScript {
 
 # How a run ends. 'exit' at once: nobody is there to read it, or tracebloc.io/i.ps1 goes
 # back to the person's prompt itself (TRACEBLOC_SHELL_STAYS). 'return': to their own
-# prompt. 'wait': for a key, however long, in a window that ends with this script.
+# prompt, and always in ISE, which `exit` closes with the outcome in it. 'wait': for a
+# key, however long, in a window that ends with this script.
 function Get-BootstrapEnding {
   param([bool]$CanPrompt, [hashtable]$Console)
+  if ($Console.Ise) { return 'return' }
   if (-not $CanPrompt -or $Console.ShellStays) { return 'exit' }
   if ($Console.Redirected -or $Console.Ci -or (@($Console.Args) -match '^[-/]noni')) { return 'exit' }
   if (Test-ShellOutlivesScript -ShellArgs $Console.Args) { return 'return' }
   return 'wait'
 }
 
-# A host that cannot report keystrokes (ISE, a redirected console) throws on KeyAvailable:
+# A host that cannot report keystrokes (a redirected console) throws on KeyAvailable:
 # caught, and nothing is waited for.
 function Complete-Bootstrap {
   param([int]$Code)

@@ -197,6 +197,41 @@ _mac_ct_ensure_agent() {
   log "Apple container: the login item ${TB_MAC_CT_AGENT_LABEL} is loaded and runs ${bin} node ensure every ${TB_MAC_CT_AGENT_INTERVAL} s."
 }
 
+# The plist of the login item this run unloaded, until it is loaded again. Cleared where
+# the lib is sourced, so a value in the environment decides nothing.
+TB_MAC_CT_AGENT_PAUSED=""
+
+# _mac_ct_pause_agent -- unload an earlier install's login item while this run stops,
+# starts or remakes the node or its container system: its `node ensure` takes no lock, so
+# a tick in that window starts what this run is removing. With no plist to load it from
+# again, or none loaded, there is nothing to pause; one that cannot be unloaded is logged,
+# and the run goes on.
+_mac_ct_pause_agent() {
+  local home plist rc=0
+  [[ -z "$TB_MAC_CT_AGENT_PAUSED" ]] && home="$(_mac_ct_agent_home)" || return 0
+  plist="${TRACEBLOC_LAUNCHAGENTS_DIR:-${home}/Library/LaunchAgents}/${TB_MAC_CT_AGENT_LABEL}.plist"
+  [[ -f "$plist" ]] || return 0
+  _mac_ct_agent_loaded || rc=$?
+  [[ "$rc" -ne 1 ]] || return 0
+  if [[ "$rc" -eq 0 ]]; then
+    TB_MAC_CT_AGENT_PAUSED="$plist"   # before the unload: a Ctrl-C during it loads the item again
+    _bounded 30 launchctl bootout "gui/$(id -u)/${TB_MAC_CT_AGENT_LABEL}" </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 || true
+    _mac_ct_agent_loaded || rc=$?
+  fi
+  [[ "$rc" -eq 1 ]] || log "Apple container: the login item ${TB_MAC_CT_AGENT_LABEL} could not be paused, so it may start the node while this run changes it."
+}
+
+# _mac_ct_resume_agent -- load the login item _mac_ct_pause_agent unloaded: once the node
+# runs, and on every exit before that (install_cleanup). Never fails.
+_mac_ct_resume_agent() {
+  local rc=0
+  [[ -n "$TB_MAC_CT_AGENT_PAUSED" ]] || return 0
+  _mac_ct_agent_loaded || rc=$?
+  [[ "$rc" -eq 0 ]] || _bounded 30 launchctl bootstrap "gui/$(id -u)" "$TB_MAC_CT_AGENT_PAUSED" </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 \
+    || warn "The login item that keeps the node running could not be loaded again. To load it: launchctl bootstrap gui/$(id -u) \"${TB_MAC_CT_AGENT_PAUSED}\""
+  TB_MAC_CT_AGENT_PAUSED=""
+}
+
 # What this run started, for _mac_ct_stop_run_node: the node (its runtime's container
 # CLI and its name), and the login item and the plist it added. Cleared where the lib is
 # sourced, so a value in the environment decides nothing.

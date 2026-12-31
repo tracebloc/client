@@ -146,6 +146,15 @@ function Get-CoreScriptKeys {
   return $keys
 }
 
+# The console's input encoding, read and set: seams for what starts a child with
+# its stdin redirected (Invoke-CoreRun says why), since the test suite's .NET Core
+# console never has a preamble to take out.
+function Get-ConsoleInputEncoding { return [Console]::InputEncoding }
+function Set-ConsoleInputEncoding {
+  param([System.Text.Encoding]$Encoding)
+  [Console]::InputEncoding = $Encoding
+}
+
 # Can someone at this console answer a prompt? False under CI, a service, or
 # piped/redirected stdin. install.ps1's Complete-Bootstrap and install-wsl.ps1's
 # prompts both ask it.

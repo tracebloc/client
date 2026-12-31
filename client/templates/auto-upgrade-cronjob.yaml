@@ -1,4 +1,5 @@
 {{- if .Values.autoUpgrade.enabled }}
+{{- include "tracebloc.refuseLongCronJobNames" . }}
 ---
 apiVersion: v1
 kind: ConfigMap

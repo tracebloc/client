@@ -74,9 +74,10 @@ spec:
               # We only care whether a TCP connection to :443 can be ESTABLISHED — the
               # TLS/HTTP outcome is irrelevant. -k disables cert verification so probing an
               # IP (or any host whose cert doesn't match) is NOT misread as a block, and the
-              # verdict is keyed on curl's EXIT CODE, not the HTTP status: a blocked egress
-              # yields a timeout (28) or connect failure (7); a DNS failure (6) is inconclusive;
-              # any other outcome (incl. a TLS/cert error) means the TCP connect already succeeded.
+              # verdict is keyed on whether the connection OPENED, not the HTTP status: a blocked
+              # egress yields a connect failure (7), or a timeout (28) with no connection made;
+              # a DNS failure (6) is inconclusive; any other outcome (incl. a TLS/cert error, or a
+              # timeout after the connect) means the TCP connect already succeeded.
               #
               # Why retry: standard-mode CNIs — notably AWS VPC CNI with
               # NETWORK_POLICY_ENFORCING_MODE=standard — allow a brand-new pod ALL traffic
@@ -92,8 +93,10 @@ spec:
               reached=0
               while :; do
                 attempt=$(( attempt + 1 ))
-                curl --noproxy '*' -k -sS -m 5 -o /dev/null "https://$HOST"; rc=$?
-                if [ "$rc" = 7 ] || [ "$rc" = 28 ]; then
+                conns=$(curl --noproxy '*' -k -sS -m 5 -o /dev/null -w '%{num_connects}' "https://$HOST"); rc=$?
+                # curl also exits 28 when TCP connects and TLS then hangs; num_connects counts the
+                # TCP connect alone. (time_connect stays 0 until TLS finishes, so it cannot tell.)
+                if [ "$rc" = 7 ] || { [ "$rc" = 28 ] && [ "$conns" = 0 ]; }; then
                   # connect refused (7) / timed out (28): the TCP handshake never completed => blocked.
                   echo "OK  egress lockdown verified after ${attempt} attempt(s): TCP to ${HOST}:443 could not be established (curl exit ${rc}) — egress is blocked."
                   exit 0
@@ -116,9 +119,9 @@ spec:
                 exit 1
               fi
               # Egress was observed REACHABLE on at least one attempt (TCP connect succeeded;
-              # rc=0 or a TLS-/HTTP-layer error such as 35/52/56/60) and never became blocked
-              # within TIMEOUT — regardless of the final attempt's code, so a late DNS blip
-              # cannot mask a connect we already saw.
+              # rc=0, a TLS-/HTTP-layer error such as 35/52/56/60, or 28 after the connect) and
+              # never became blocked within TIMEOUT — regardless of the final attempt's code, so
+              # a late DNS blip cannot mask a connect we already saw.
               echo "WARNING ================================================================"
               echo "WARNING  EGRESS LOCKDOWN NOT ENFORCED on this cluster."
               echo "WARNING  A tracebloc.io/workload=training pod established a direct TCP connection"

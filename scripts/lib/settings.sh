@@ -642,6 +642,7 @@ validate_config() {
   fi
   tb_report_usage >/dev/null \
     || error "TRACEBLOC_REPORT_USAGE must be 1, true or yes to turn usage records on, or 0, false or no (got '$report_usage')"
+  [[ -z "${TRACEBLOC_TRAINING_RESOURCES:-}" ]] || _refuse_bad_training_override   # training-fit.sh
   tb_say_ignored_settings
   tb_warn_unknown_settings
 }

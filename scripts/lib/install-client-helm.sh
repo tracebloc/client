@@ -367,7 +367,8 @@ _client_helm_one_client_guard() {
   if [[ -n "$existing_id" && "$existing_id" == "$TB_CLIENT_ID" && -n "$existing_ns" && "$existing_ns" != "$namespace" ]]; then
     log "Client '${existing_id}' already installed in namespace '${existing_ns}'; upgrading it in place instead of creating '${namespace}'."
     info "Updating the existing secure environment (namespace '${existing_ns}')."
-    namespace="$existing_ns"
+    local _was="$namespace"; namespace="$existing_ns"
+    _native_k3s_release_storage_moved "$_was"
   fi
   # The last read before this run writes its stage into that release: an earlier read that
   # was skipped (an API that did not answer) must not let this upgrade switch the stage.
@@ -464,7 +465,7 @@ _client_helm_runtime_values() {
 # One pass, both answers — the probes are bounded but not free,
 # and calling the two wrappers separately would run them twice.
 _client_helm_training_fit() {
-  _resolve_training_size
+  _resolve_training_size_or_stop "${existing_id:-}"
   # and only now, is what was chosen schedulable HERE -- beside the
   # chart's control plane and the system pods already on the node? Ours gets
   # reduced or refused; a human's gets warned. The arithmetic is printed in every
@@ -615,7 +616,9 @@ STORAGE
 _hostpath_paths_block
 fi)
 $(_local_api_values_block)
-$(if [[ "${TB_MYSQL_ENGINE_RESOLVED:-5.7}" == "8.4" ]]; then
+$(if [[ -n "${TB_MYSQL_IMAGE_KEPT:-}" ]]; then
+printf '\n# MySQL image: kept from the installed release (its own, not an installer pin).\n%s\n' "$TB_MYSQL_IMAGE_KEPT"
+elif [[ "${TB_MYSQL_ENGINE_RESOLVED:-5.7}" == "8.4" ]]; then
 cat <<MYSQL84
 
 # MySQL engine: the multi-arch 8.4 engine (the chart default
@@ -880,9 +883,9 @@ install_client_helm() {
   _tb_wait_namespace_terminated "$namespace"
 
   # Native k3s: an installed release keeps the storage it was made with, before the
-  # reconcile and the values below read TB_STORAGE_MODE.
+  # reconcile and the values below read TB_STORAGE_MODE. A release found in another
+  # namespace is read there (_native_k3s_release_storage_moved), then the Mac's steps.
   _native_k3s_release_storage
-  _mac_node_storage_steps
 
   # A re-run on an already-connected client must reconcile in place,
   # not re-provision. Step 3 marks that case with TRACEBLOC_CLIENT_ADOPTED=1 (+ the
@@ -901,6 +904,7 @@ install_client_helm() {
   _client_helm_credentials
   local existing_id="" existing_ns=""
   _client_helm_one_client_guard
+  _mac_node_storage_steps
   local gpu_val runtime_class="" device_type="" gpu_block="" proxy_env_yaml report_usage_yaml="" image_mirror_yaml
   _client_helm_runtime_values
   local training_size training_provenance

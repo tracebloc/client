@@ -19,7 +19,7 @@ _log_cluster_status() {
 # returns we wait for the client's workloads to actually become Ready and set
 # TRACEBLOC_CLIENT_STATE so the summary reports the truth instead of an unconditional
 # "installed successfully":
-#   connected | starting | bad_creds | image_pull | image_pull_ca | crash
+#   connected | starting | bad_creds | image_pull | image_pull_ca | crash | cluster_unreachable
 # (image_pull_ca is the TLS-inspecting-network case. It was added to
 # _diagnose_not_ready and not to this list; the vocabulary-agreement
 # guard derives the set from the function and caught the omission.)
@@ -92,53 +92,67 @@ _only_wait_for_mysql_backing_off() {
 }
 
 # _client_ready_gate NS SECONDS -- wait up to SECONDS for the client's workloads, then
-# set TRACEBLOC_CLIENT_STATE from what they show.
+# set TRACEBLOC_CLIENT_STATE from what they show: once, at the end, so a run stopped
+# during the wait has no outcome (errors.sh). An API that does not answer (a k3s restart
+# refuses connections for seconds) says nothing about the client, so it is tried again
+# until the deadline. Once it answers, an early failure is believed when it repeats.
 _client_ready_gate() {
-  local ns="$1"
-  # The workloads that must be Ready are READ from the release, not rebuilt from
-  # the namespace: _client_workloads (kube.sh) is the one helper
-  # the stop-and-check gate (assess.sh) and --diagnose use too, and the
-  # PowerShell installer's Get-ClientWorkloads is its guarded twin. A read that
-  # cannot resolve all three is a client that is not all there, so it takes the
-  # not-Ready branch below rather than waiting on names it guessed.
-  # jobs-manager is the service that signs in to tracebloc, so its rollout is the
-  # connection's; the others are the services starting. One result line for both:
-  # "✔ Online" once jobs-manager is up, never a line for the services alone.
-  local rows="" role d jm="" all_ready=true rejected=false
+  local ns="$1" jm="" rejected=false state early=0 lost=""
   local deadline=$(( $(date +%s) + $2 ))
 
   tb_live "Starting your services..."
-  if rows="$(_client_workloads "$ns")"; then
-    while read -r role d; do
-      if [[ "$role" == "jobs-manager" ]]; then jm="$d"; continue; fi
-      _rollout_ready "$ns" "$d" "$deadline" || { all_ready=false; break; }
-    done <<<"$rows"
-    if [[ "$all_ready" == true ]]; then
-      tb_live_next "Connecting your secure environment..."
-      if [[ -n "$jm" ]] && _rollout_ready "$ns" "$jm" "$deadline"; then
-        # A crash-looping jobs-manager is Ready between restarts: Ready alone is not "Online".
-        if _jobs_manager_rejected "$ns" "$jm"; then rejected=true; else tb_live_done "Online"; fi
-      else
-        all_ready=false
-      fi
-    fi
-  else
-    log "Could not list the secure environment's workload Deployments in namespace ${ns} (release label app.kubernetes.io/instance=${ns}); treating it as not Ready."
-    all_ready=false
-  fi
+  while :; do
+    state=""
+    if _client_ready_try "$ns" "$deadline"; then break; fi
+    state="$(_diagnose_not_ready "$ns" "$jm")"
+    (( $(date +%s) < deadline )) || break
+    case "$state" in
+      bad_creds) break ;;
+      cluster_unreachable)
+        [[ -n "$lost" ]] || log "The cluster API does not answer; trying again for up to $(( deadline - $(date +%s) ))s."
+        lost=1 early=0
+        tb_live_detail "waiting for the cluster to answer"
+        sleep 2 ;;
+      *) early=$(( early + 1 )); (( early < 2 )) || break ;;
+    esac
+  done
   tb_live_done
 
   _log_cluster_status
-  if [[ "$all_ready" == true ]]; then
-    if [[ "$rejected" == true ]]; then
-      TRACEBLOC_CLIENT_STATE="bad_creds"
-    else
-      TRACEBLOC_CLIENT_STATE="connected"
-    fi
+  if [[ -n "$state" ]]; then
+    TRACEBLOC_CLIENT_STATE="$state"
+  elif [[ "$rejected" == true ]]; then
+    TRACEBLOC_CLIENT_STATE="bad_creds"
   else
-    TRACEBLOC_CLIENT_STATE="$(_diagnose_not_ready "$ns" "$jm")"
+    TRACEBLOC_CLIENT_STATE="connected"
   fi
   return 0
+}
+
+# _client_ready_try NS DEADLINE -- one attempt of _client_ready_gate: every workload
+# rolled out before DEADLINE. Sets the gate's jm (the jobs-manager Deployment it read)
+# and rejected (jobs-manager is up, but tracebloc refused its credentials).
+_client_ready_try() {
+  # The workloads that must be Ready are READ from the release, not rebuilt from the
+  # namespace: _client_workloads (kube.sh), which the stop-and-check gate (assess.sh) and
+  # --diagnose use too. A read that cannot resolve all three is not Ready.
+  # jobs-manager is the service that signs in to tracebloc, so its rollout is the
+  # connection's; the others are the services starting. One result line for both:
+  # "✔ Online" once jobs-manager is up, never a line for the services alone.
+  local ns="$1" rows role d
+  if ! rows="$(_client_workloads "$ns")"; then
+    log "Could not list the secure environment's workload Deployments in namespace ${ns} (release label app.kubernetes.io/instance=${ns}); treating it as not Ready."
+    return 1
+  fi
+  tb_live_detail ""
+  while read -r role d; do
+    if [[ "$role" == "jobs-manager" ]]; then jm="$d"; continue; fi
+    _rollout_ready "$ns" "$d" "$2" || return 1
+  done <<<"$rows"
+  tb_live_next "Connecting your secure environment..."
+  if [[ -z "$jm" ]] || ! _rollout_ready "$ns" "$jm" "$2"; then return 1; fi
+  # A crash-looping jobs-manager is Ready between restarts: Ready alone is not "Online".
+  if _jobs_manager_rejected "$ns" "$jm"; then rejected=true; else tb_live_done "Online"; fi
 }
 
 # _rollout_ready NS DEPLOYMENT DEADLINE -- the Deployment rolled out before DEADLINE
@@ -173,6 +187,7 @@ _jobs_manager_rejected() {
 }
 
 # Classify why the client isn't Ready, for an accurate message. Echoes a state.
+# "starting" is a cluster that answered; pods that can't be read are cluster_unreachable.
 # Every match below reads a captured variable through a here-string, never a
 # pipe: `grep -q` closes the pipe at its first hit, and under pipefail a
 # SIGPIPE'd producer returns 141, which every `if` here would read as "no
@@ -183,7 +198,7 @@ _diagnose_not_ready() {
   if _jobs_manager_rejected "$ns" "$jm"; then
     printf 'bad_creds'; return
   fi
-  pods="$(kubectl get pods -n "$ns" --request-timeout=5s 2>/dev/null || true)"
+  pods="$(kubectl get pods -n "$ns" --request-timeout=5s 2>/dev/null)" || { printf 'cluster_unreachable'; return; }
   if grep -qiE 'ImagePullBackOff|ErrImagePull|InvalidImageName' <<<"$pods"; then
     # On a TLS-inspecting network the pull fails x509 because the nodes don't trust
     # the corporate CA. Distinguish it from a generic pull error so the
@@ -1054,7 +1069,7 @@ print_summary() {
         echo -e "  (systemctl restart k3s):"
       fi
       echo -e "    ${TB_CMD}TRACEBLOC_CA_BUNDLE=/path/to/corporate-ca.pem ${TB_INSTALL_CMD:-./install.sh}${RESET}"
-      echo -e "  ${DIM}(CURL_CA_BUNDLE is also honored.) Ask your IT team for the bundle if unsure.${RESET}"
+      echo -e "  ${DIM}(CURL_CA_BUNDLE is also honored, in a file that holds the standard CAs too.) Ask your IT team for the bundle if unsure.${RESET}"
       echo -e "  Inspect:  ${TB_CMD}$(tb_kubectl_shown) get events -n ${ns} | grep -i x509${RESET}"
       echo -e "  ${DIM}Re-running this installer is safe.${RESET}"
       ;;
@@ -1071,6 +1086,14 @@ print_summary() {
       ;;
     image_pull)
       _crash_or_pull_summary "$ns"
+      ;;
+    cluster_unreachable)
+      echo -e "  ${TB_ERR}✖ Setup didn't finish — couldn't reach your secure environment.${RESET}" >&2
+      echo ""
+      echo -e "  It didn't answer, so the installer can't tell whether it is running."
+      echo -e "  Check it: ${TB_CMD}$(tb_kubectl_shown) cluster-info${RESET}"
+      echo -e "  Logs:     ${DIM}~/.tracebloc/install-*.log${RESET}"
+      echo -e "  Once it answers, re-run this installer. ${DIM}Re-running is safe.${RESET}"
       ;;
   esac
   # A native k3s user with no KUBECONFIG reads the release only through the merged

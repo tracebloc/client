@@ -505,12 +505,13 @@ _macos_vm_mem_gb() {
   printf '%s' "$budget"
 }
 
-# Logical CPU count of the HOST.
+# Logical CPU count of the HOST. GNU nproc answers OMP_NUM_THREADS or OMP_THREAD_LIMIT
+# when set (HPC logins export 1), so it runs without them.
 _pf_host_ncpu() {
   if [[ "$OS" == "Darwin" ]]; then
     sysctl -n hw.ncpu 2>/dev/null
   else
-    nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null
+    (unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null) || getconf _NPROCESSORS_ONLN 2>/dev/null
   fi
 }
 
@@ -1022,20 +1023,21 @@ _pf_memory() {
 _pf_proxy_hostport() {
   local u="${1:-}"
   u="${u#*://}"     # drop scheme://
-  u="${u#*@}"       # drop user:pass@ credentials (PII)
+  u="${u##*@}"      # drop user:pass@ credentials (PII), to the LAST @: a password may hold one
   u="${u%%/*}"      # drop any /path
   echo "$u"
 }
 
 # Echo the first explicit proxy from the environment as a bare host:port (creds stripped),
 # or empty when none is set. HTTPS takes precedence (that's the one that matters for our
-# all-HTTPS egress).
+# all-HTTPS egress). Names passed as arguments replace the list.
 # _pf_env_proxy runs with bash -x held off, the secret it holds out of the trace (output.sh);
 # _tb_untraced__pf_env_proxy below is the function itself.
 _pf_env_proxy() { { _tb_trace_off; } 2>/dev/null; _tb_untraced__pf_env_proxy "$@"; local _tb_rc=$?; _tb_trace_on; return "$_tb_rc"; }
 _tb_untraced__pf_env_proxy() {
   local v val
-  for v in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do
+  [[ $# -gt 0 ]] || set -- HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+  for v in "$@"; do
     val="${!v:-}"; [[ -n "$val" ]] && { _pf_proxy_hostport "$val"; return 0; }
   done
   return 0
@@ -1183,6 +1185,24 @@ _pf_k3s_selinux_rpm_host() {
   return 1
 }
 
+# _pf_proxy_unreached N -- all N hosts failed, none on TLS: name the proxy (never its
+# login) and its remedy. Returns 1, saying nothing, when no proxy is set. curl takes
+# https through these four names, in this order, and never through HTTP_PROXY.
+_pf_proxy_unreached() {
+  local proxy
+  if proxy="$(_pf_env_proxy https_proxy HTTPS_PROXY all_proxy ALL_PROXY)"; [[ -n "$proxy" ]]; then
+    _pf_say _pf_fail_line "No connection through the proxy · ${proxy}"
+    _pf_detail hint "Every host was tried through the proxy ${proxy}: it is down, it wants a login, or it blocks them all. HTTPS_PROXY takes a login as http://user:password@host:port."
+    _pf_next "Check HTTPS_PROXY and the proxy's login, then run the installer again:" "$1"
+  elif proxy="$(_pf_env_proxy)"; [[ -n "$proxy" ]]; then
+    _pf_say _pf_fail_line "HTTPS doesn't go through your proxy · ${proxy}"
+    _pf_detail hint "Only HTTP_PROXY is set, and HTTPS downloads ignore it, so every host was tried without the proxy."
+    _pf_next "Set HTTPS_PROXY to your proxy's address, then run the installer again:" "$1"
+  else
+    return 1
+  fi
+}
+
 _pf_connectivity() {
   _pf_network_profile   # announce the network profile before the probes
   # Can't probe without curl — and on the direct ./install-k8s.sh path the
@@ -1256,7 +1276,8 @@ _pf_connectivity() {
     # trust (every FAILED host failed on TLS, whether or not other hosts answered: a
     # TLS-inspecting proxy often passes GitHub through uninspected), no connection at all, the
     # hosts this network blocks, or the hosts that never answered. A timeout cannot tell
-    # offline from blocked, so it is never named either. Each remedy covers its ✖ lines.
+    # offline from blocked, so it is never named either. With a proxy set and no host
+    # answering, the proxy is the cause named. Each remedy covers its ✖ lines.
     if [[ "$tls_n" -eq "${#fails[@]}" ]]; then
       all_tls=1
       # A wrong clock fails every handshake the same way, so when no host answered, compare the
@@ -1277,8 +1298,10 @@ _pf_connectivity() {
         fi
       else
         _pf_say _pf_fail_line "This network's certificate isn't trusted"
-        _pf_next "Point CURL_CA_BUNDLE at your company's certificate file, then run the installer again:" "${#fails[@]}"
+        _pf_next "Point CURL_CA_BUNDLE at a file with the standard certificates and your company's, then run the installer again:" "${#fails[@]}"
       fi
+    elif [[ "${#fails[@]}" -eq "${#criticals[@]}" && "$tls_n" -eq 0 ]] && _pf_proxy_unreached "${#fails[@]}"; then
+      :
     elif [[ "${#fails[@]}" -eq "${#criticals[@]}" && "$to_n" -eq 0 ]]; then
       _pf_say _pf_fail_line "No internet connection"
       _pf_next "Connect this machine to the internet, then run the installer again:" "${#fails[@]}"
@@ -1296,7 +1319,7 @@ _pf_connectivity() {
 
   if [[ "$tls_seen" -eq 1 ]]; then
     local tls_why="A TLS/certificate error usually means a break-and-inspect (TLS-inspecting) proxy whose corporate CA isn't trusted here."
-    local tls_fix="Fix THESE host checks with CURL_CA_BUNDLE=/path/to/corporate-ca.pem (the installer's HTTPS downloads honor it) or by adding the CA to the system trust store. ${nodes_trust} trusted separately via TRACEBLOC_CA_BUNDLE (or CURL_CA_BUNDLE) at cluster-create — so CURL_CA_BUNDLE covers both, TRACEBLOC_CA_BUNDLE only the nodes. Ask IT for the bundle if unsure."
+    local tls_fix="Fix THESE host checks with CURL_CA_BUNDLE=/path/to/ca-bundle.pem, one PEM file holding the standard CAs and your company's (it replaces the system's CAs for the installer's HTTPS downloads, so your company's CA alone fails every host the proxy passes through), or by adding the CA to the system trust store. ${nodes_trust} trusted separately via TRACEBLOC_CA_BUNDLE (or CURL_CA_BUNDLE) at cluster-create — so CURL_CA_BUNDLE covers both, TRACEBLOC_CA_BUNDLE only the nodes. Ask IT for the bundle if unsure."
     # Every host on TLS: the ✖ line and its remedy say it, so this is detail. Mixed
     # with other failures, these lines are the only certificate advice a person reads.
     if [[ "$all_tls" -eq 1 ]]; then
@@ -1308,7 +1331,7 @@ _pf_connectivity() {
   # A wrong clock is the cause when it is named: the network is not blocked, so no egress or
   # registry-block advice follows it.
   if [[ "$cfail" -gt 0 && "$clock_off" -eq 0 ]]; then
-    _pf_detail hint "Allow HTTPS (443) egress to the host(s) named above — the always-needed set is registry-1.docker.io, auth.docker.io, ghcr.io, ${backend_host}, tracebloc.github.io, plus any tool-download host listed (${tool_hosts}) — or set HTTP_PROXY if you use a corporate proxy."
+    _pf_detail hint "Allow HTTPS (443) egress to the host(s) named above — the always-needed set is registry-1.docker.io, auth.docker.io, ghcr.io, ${backend_host}, tracebloc.github.io, plus any tool-download host listed (${tool_hosts}) — or set HTTPS_PROXY if you use a corporate proxy."
   fi
   # when the CONTAINER REGISTRIES themselves are blocked (not just any host),
   # the images can't be pulled directly at all — surface the mirror / offline options

@@ -759,11 +759,8 @@ function Write-CoreSettingsNotUsed {
 
 # The console's input encoding, read and set: seams for Invoke-CoreRun, since the
 # test suite's .NET Core console never has a preamble to take out.
-function Get-ConsoleInputEncoding { return [Console]::InputEncoding }
-function Set-ConsoleInputEncoding {
-  param([System.Text.Encoding]$Encoding)
-  [Console]::InputEncoding = $Encoding
-}
+# Get-ConsoleInputEncoding and Set-ConsoleInputEncoding, in install-base.ps1: install.ps1's
+# early check needs them too.
 
 # Runs the core once: FILEPATH (wsl.exe; a seam for the test suite) with
 # ARGUMENTLIST, each word quoted for the command line. The console stays the
@@ -1005,14 +1002,13 @@ function Get-BootstrapUserSid {
 
 # What a stop past the import leaves on this machine, and how it goes: a re-run
 # reuses it, and once the core has written its own record, the host record names it
-# for tracebloc delete. Before that, the stop prints the removal by hand, as the
-# user can run it unelevated, naming only what this run created: the distro
-# Import-WslDistro imports and, once Register-ScheduledTask has registered it, the
-# task Register-KeepaliveTask sets up at the Task Scheduler root, even when its
-# start or the distro's first start then fails. Pester cases hold both commands to
-# what those producers did.
+# for tracebloc delete. Before that, the stop prints the removal by hand, unelevated:
+# the distro Import-WslDistro imported and, once Register-ScheduledTask registered it,
+# Register-KeepaliveTask's task, even when a start then fails. Pester cases hold both
+# commands to those producers. Without -Imported the distro was here before this run
+# and may hold the user's data, so no removal is printed.
 function Write-WslInstallLeft {
-  param([switch]$Task, [switch]$Recorded)
+  param([switch]$Task, [switch]$Recorded, [switch]$Imported)
   $what = "the tracebloc WSL distro (in $(Get-WslImportDir))"
   $how = "wsl --unregister $WslDistroName"
   if ($Task) {
@@ -1020,7 +1016,8 @@ function Write-WslInstallLeft {
     $how += ", then Unregister-ScheduledTask -TaskName $KeepaliveTaskName -Confirm:`$false"
   }
   if ($Recorded) { $how = 'tracebloc delete' }
-  Log "Left on this machine: $what. Run this installer again to finish (it reuses them), or remove them with: $how"
+  $end = if ($Imported) { ", or remove them with: $how" } else { '. Keep the distro: it was here before this run, and it may hold your database and datasets.' }
+  Log "Left on this machine: $what. Run this installer again to finish (it reuses them)$end"
 }
 
 function Invoke-WslInstall {
@@ -1055,7 +1052,7 @@ function Invoke-WslInstall {
   }
   # The distro (section 2): imported, with its disk set before anything starts it,
   # or the one already here on a re-run.
-  $null = Import-WslDistro
+  $imported = (Import-WslDistro) -ceq 'imported'
   # From here the distro is on this machine, so a stop says what it left.
   $step = 'task'
   # Register-KeepaliveTask sets this once the task is registered, before it starts
@@ -1080,7 +1077,7 @@ function Invoke-WslInstall {
     $recorded = $false
     if ($step -eq 'core') { $recorded = Save-HostInstallRecord -Kubeconfig (Get-HostKubeconfigTarget) -IfAny }
     if ($step -eq 'core') { $null = Write-InstallInProgressMarker -State failed -FailedStep $step }
-    Write-WslInstallLeft -Task:($step -eq 'core' -or $script:KeepaliveRegistered) -Recorded:$recorded
+    Write-WslInstallLeft -Task:($step -eq 'core' -or $script:KeepaliveRegistered) -Recorded:$recorded -Imported:$imported
     throw
   }
   # The record (section 6), whether the core finished or not: it is what
@@ -1088,7 +1085,7 @@ function Invoke-WslInstall {
   $recorded = Save-HostInstallRecord -Kubeconfig (Get-HostKubeconfigTarget) -IfAny:($rc -ne 0)
   if ($rc -ne 0) {
     $null = Write-InstallInProgressMarker -State failed -FailedStep 'core'
-    Write-WslInstallLeft -Task -Recorded:$recorded
+    Write-WslInstallLeft -Task -Recorded:$recorded -Imported:$imported
     # The core has said why. 1, never its own code: 2 is the restart code.
     return 1
   }
