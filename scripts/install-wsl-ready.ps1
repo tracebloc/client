@@ -135,7 +135,7 @@ function ConvertFrom-WslVersionText {
 # the trust bundle's certificates) then misses. Stripped here, once, so no reader
 # has to remember to. -FilePath is a seam for the test suite.
 function Invoke-WslProbe {
-  param([string]$FilePath = 'wsl.exe', [string[]]$ArgumentList = @('--version'), [int]$TimeoutSec = $WslProbeTimeoutSec)
+  param([string]$FilePath = (Get-WslExe), [string[]]$ArgumentList = @('--version'), [int]$TimeoutSec = $WslProbeTimeoutSec)
   $r = [pscustomobject]@{ Started = $false; TimedOut = $false; ExitCode = $null; Output = ''; ErrorOutput = ''; StartError = ''; NativeErrorCode = $null }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $FilePath
@@ -352,7 +352,7 @@ function Read-WslResumeMarker {
 # only stops the wait. Returns @{ State = ok | declined | timeout; ExitCode; Detail }.
 function Invoke-WslEnable {
   param([string[]]$ArgumentList, [switch]$Elevate, [int]$TimeoutSec = $WslEnableTimeoutSec)
-  $sp = @{ FilePath = 'wsl.exe'; ArgumentList = ($ArgumentList -join ' '); PassThru = $true; ErrorAction = 'Stop' }
+  $sp = @{ FilePath = (Get-WslExe); ArgumentList = ($ArgumentList -join ' '); PassThru = $true; ErrorAction = 'Stop' }
   if ($Elevate) { $sp.Verb = 'RunAs' } else { $sp.NoNewWindow = $true }
   try {
     $p = Start-Process @sp

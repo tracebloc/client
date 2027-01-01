@@ -301,11 +301,15 @@ _tb_record_served() {
 # in the shell.
 [[ "$_tb_force" == "1" ]] && export TRACEBLOC_FORCE_REINSTALL=1
 
+# TRACEBLOC_DOCTOR_TIMEOUT in whole seconds, as install.ps1 reads it: anything else (`20s`, `0`) is 20.
+_tb_doctor_timeout=20
+if [[ "${TRACEBLOC_DOCTOR_TIMEOUT:-}" =~ ^0*([1-9][0-9]{0,5})$ ]]; then _tb_doctor_timeout="${BASH_REMATCH[1]}"; fi
+
 _tb_check_healthy() {
   # Run `tracebloc doctor` behind a small inline spinner, bounded so a wedged CLI
   # can't hang the bootstrap. Returns doctor's exit code (0 = healthy), or 124 on
   # timeout. 0.2s ticks; TRACEBLOC_DOCTOR_TIMEOUT (default 20s) bounds it.
-  local timeout="${TRACEBLOC_DOCTOR_TIMEOUT:-20}" maxticks tick=0 rc
+  local timeout="${_tb_doctor_timeout:-20}" maxticks tick=0 rc
   # ARRAY of glyphs, not a single string: the braille frames are 3-byte UTF-8, and
   # macOS's system bash 3.2 slices `${str:i:1}` and counts `${#str}` by BYTES, so a
   # string form renders mid-glyph garbage. An array indexes whole elements on 3.2
@@ -352,7 +356,7 @@ export PATH="${HOME:+${HOME}/.local/bin:}${PATH}"
 # cannot be read, or when more than one client release is listed (detect_installed_client's
 # one-client guard, not this early exit, judges those).
 _tb_stage_matches() {
-  local timeout="${TRACEBLOC_DOCTOR_TIMEOUT:-20}" maxticks tick=0 out pid want have
+  local timeout="${_tb_doctor_timeout:-20}" maxticks tick=0 out pid want have
   command -v helm >/dev/null 2>&1 || return 1
   out="$(mktemp "${TMPDIR:-/tmp}/tracebloc-stage-XXXXXX" 2>/dev/null)" || return 1
   maxticks=$(( timeout * 5 ))
@@ -610,6 +614,7 @@ SIGNER_REPOS='client|client-dev'
 #   https://github.com/tracebloc/<repo>/.github/workflows/release-helm-chart.yaml@refs/tags/vX.Y.Z
 # Anchored so a look-alike host or org cannot prefix its way in (cosign matches unanchored).
 SIGNER_ID_RE="^https://github\.com/tracebloc/(${SIGNER_REPOS})/\.github/workflows/release-helm-chart\.yaml@refs/tags/v.*"
+_tb_caller_tmpdir="${TMPDIR:-}"   # the name-only path hands it back to the CLI it execs
 TMPDIR="$(mktemp -d)"
 # The trap must not turn an abort into a success. On macOS /bin/bash 3.2 a `set -u` abort under an EXIT
 # trap exits with the trap's last status (0 after the rm), and `$?` inside the trap is the last COMPLETED
@@ -711,7 +716,8 @@ FETCH_STATUS=""; FETCH_TRIES=0; FETCH_WAITED=0; FETCH_URL=""
 # optional fetches say what failed through their refusal, and a 404 on an asset an
 # older release never had is not worth a line. A required download leaves it
 # visible -- the x509 / proxy line is what tells a corporate-proxy CA problem from
-# a GitHub outage.
+# a GitHub outage. "large" is quiet too, and bounded by a stall instead of the clock:
+# cosign is ~135 MB, which --max-time 300 fails on any link under ~3.6 Mbit/s.
 _dl_fetch() {
   local url="$1" dest="$2" quiet="${3:-}" max=$(( ${#DL_DELAYS[@]} + 1 )) delay
   FETCH_URL="$url"; FETCH_STATUS=""; FETCH_TRIES=0; FETCH_WAITED=0
@@ -722,7 +728,9 @@ _dl_fetch() {
     # CURL_CA_BUNDLE from the environment automatically. --connect-timeout/--max-time
     # (added to every fetch in this file) turn a stalled endpoint into a retriable
     # failure instead of hanging the "Downloading" phase forever.
-    if [[ -n "$quiet" ]]; then
+    if [[ "$quiet" == large ]]; then
+      if FETCH_STATUS="$(curl -fsSL --tlsv1.2 --connect-timeout 30 --speed-limit 1024 --speed-time 60 -w '%{http_code}' "$url" -o "$dest" 2>/dev/null)"; then return 0; fi
+    elif [[ -n "$quiet" ]]; then
       FETCH_STATUS="$(curl -fsSL --tlsv1.2 --connect-timeout 30 --max-time 300 -w '%{http_code}' "$url" -o "$dest" 2>/dev/null)" && return 0
     else
       FETCH_STATUS="$(curl -fsSL --tlsv1.2 --connect-timeout 30 --max-time 300 -w '%{http_code}' "$url" -o "$dest")" && return 0
@@ -980,6 +988,8 @@ verify_manifest_signature() {
           "$manifest" >/dev/null 2>&1; then
       _signature_verified
       return 0
+    else
+      _cosign_started "$?"
     fi
   fi
 
@@ -1004,12 +1014,28 @@ verify_manifest_signature() {
         "$manifest" >/dev/null 2>&1; then
     _signature_verified
   else
+    _cosign_started "$?"
     _tb_boot_live_end
     # Plain language, no internal identifiers — parity with install.ps1.
     echo "[ERROR] Couldn't confirm the installer download is authentic, so the install" >&2
     echo "        stopped before changing anything on your machine." >&2
     exit 1
   fi
+}
+
+# _cosign_started RC -- refuse when RC says cosign never ran (126, 127: a noexec temp folder), and say that.
+_cosign_started() {
+  case "$1" in 126|127) ;; *) return 0 ;; esac
+  _tb_boot_live_end
+  echo "[ERROR] The signature check couldn't start (cosign exit $1), so the install stopped" >&2
+  echo "        before changing anything on your machine." >&2
+  if [[ "$COSIGN_BIN" == "$TMPDIR/cosign" ]]; then
+    echo "        The temp folder ${TMPDIR%/*} most likely does not allow programs to run (noexec)." >&2
+    echo "        Set TMPDIR to a folder that does, then re-run: export TMPDIR=~/tracebloc-tmp && mkdir -p ~/tracebloc-tmp" >&2
+  else
+    echo "        Check that this cosign runs, then re-run: $COSIGN_BIN" >&2
+  fi
+  exit 1
 }
 
 # The manifest is tracebloc's: the download section's line says so (_downloaded_line).
@@ -1092,7 +1118,7 @@ ensure_cosign() {
     _tb_boot_resume
   fi
 
-  fetch_optional "$base/$asset" "$bin" || return 1
+  _dl_fetch "$base/$asset" "$bin" large || return 1
   got="$(_sha256_of "$bin")" || return 1
   if [[ "$want" != "$got" ]]; then
     _tb_boot_hold
@@ -1162,6 +1188,9 @@ if [[ "$_tb_name_only" == "1" ]]; then
   fi
   _tb_done=1
   _tb_boot_live_end; rm -rf "$TMPDIR"   # exec runs no EXIT trap
+  # The CLI gets the caller's TMPDIR, not the removed one. The trap goes first: a failed exec would run it on that.
+  trap - EXIT
+  if [[ -n "$_tb_caller_tmpdir" ]]; then TMPDIR="$_tb_caller_tmpdir"; else unset TMPDIR; fi
   printf '\n'
   _tb_hand_to_home
 fi

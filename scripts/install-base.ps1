@@ -52,6 +52,10 @@ function Write-Rule { Write-Host ('  ' + ([string][char]0x2500) * 45) -Foregroun
 # A section: its heading and the blank line under it, and the two blank lines it ends with.
 function Write-Section($t) { Close-Live; Write-Host "  $t"; Write-Host "" }
 function Write-SectionEnd { Close-Live; Write-Host ""; Write-Host "" }
+# Windows' own programs by full path: a bare name is looked for in the current folder before
+# System32, and another user may be able to put a program there.
+function Get-WslExe { return "$env:WINDIR\System32\wsl.exe" }
+function Get-PowerShellExe { return "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" }
 function Get-HostLogDir { return (Join-Path $env:USERPROFILE '.tracebloc') }
 function Format-HostLogPath {
   $leaf = Split-Path -Leaf $script:LOG_FILE

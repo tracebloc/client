@@ -314,7 +314,8 @@ _ensure_unpack_tools() {
     # as preflight_sudo; install_cleanup kills the pid on ANY exit, and we kill
     # it right after the installs — the zero-privilege tier shouldn't hold a
     # warm admin ticket a second longer than needed.
-    ( while _real_sudo -n true 2>/dev/null; do sleep 50; done ) 9>&- &
+    # No output, as in root.sh: its sleep outlives the kill and would hold the log pipe.
+    ( while _real_sudo -n true 2>/dev/null; do sleep 50; done ) >/dev/null 2>&1 9>&- &
     _unpack_keepalive=$!
     # Register OUR pid for install_cleanup only when no preflight keepalive
     # owns the global — on the Tier 1/2 recovery path SUDO_KEEPALIVE_PID is

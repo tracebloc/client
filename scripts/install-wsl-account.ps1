@@ -59,7 +59,7 @@ function Get-CliLaunchContext {
 
 function Start-CliInstallerDirect([string[]]$ArgumentList) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = "powershell.exe"
+  $psi.FileName = Get-PowerShellExe
   $psi.Arguments = $ArgumentList -join ' '
   $psi.UseShellExecute = $false
   [System.Diagnostics.Process]::Start($psi)
@@ -79,10 +79,10 @@ function Start-TraceblocCliInstaller {
     if ($i -gt 0 -and $RetryDelaySec -gt 0) { Start-Sleep -Seconds $RetryDelaySec }
     try {
       if ($plan.Mode -eq "redirect") {
-        $p = Start-Process -FilePath "powershell.exe" -ArgumentList $ArgumentList -NoNewWindow -PassThru `
+        $p = Start-Process -FilePath (Get-PowerShellExe) -ArgumentList $ArgumentList -NoNewWindow -PassThru `
           -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile -ErrorAction Stop
       } elseif ($plan.Mode -eq "plain") {
-        $p = Start-Process -FilePath "powershell.exe" -ArgumentList $ArgumentList -NoNewWindow -PassThru -ErrorAction Stop
+        $p = Start-Process -FilePath (Get-PowerShellExe) -ArgumentList $ArgumentList -NoNewWindow -PassThru -ErrorAction Stop
       } else {
         $p = Start-CliInstallerDirect -ArgumentList $ArgumentList
         if (-not $p) { throw "Process.Start returned no process" }

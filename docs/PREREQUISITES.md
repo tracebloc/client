@@ -224,6 +224,7 @@ If you are an administrator yourself, Windows asks you once to allow it, and tha
 **What the installer puts on the machine:**
 
 - the `tracebloc` WSL distro in `%LOCALAPPDATA%\tracebloc\wsl`, the signed-in user's own folder, imported from tracebloc's image on `ghcr.io`, a download of about 127 MB: Ubuntu 24.04.5 with `ca-certificates`, `curl`, `dbus`, `nftables`, `systemd` and `systemd-sysv`, and k3s;
+- while that distro is being imported, the file `%LOCALAPPDATA%\tracebloc\wsl.unfinished`, beside its folder. If the install is stopped before the distro's disk is capped, the file stays, and the next run removes the unfinished distro and imports it again. If the install record below is there, the next run keeps the distro, says so, and deletes the file;
 - inside the distro, what native k3s puts on a Linux machine, as the Linux section above lists it;
 - the `tracebloc` CLI, for the signed-in user only, in `%LOCALAPPDATA%\Programs\tracebloc` unless `TRACEBLOC_INSTALL_PREFIX` names another folder;
 - the install record `%USERPROFILE%\.tracebloc\install-record.json`, where `tracebloc delete` finds what to remove;

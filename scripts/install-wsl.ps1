@@ -163,7 +163,7 @@ $KeepaliveLauncher = @('System32\conhost.exe', '--headless')
 
 # What the logon task runs: the launcher, then wsl.exe holding the distro open.
 function Get-KeepaliveAction {
-  $wsl = "$env:WINDIR\System32\wsl.exe"
+  $wsl = Get-WslExe
   $hold = "-d $WslDistroName --exec /bin/sleep infinity"
   if (@($KeepaliveLauncher).Count -eq 0) { return [pscustomobject]@{ Execute = $wsl; Argument = $hold } }
   return [pscustomobject]@{ Execute = "$env:WINDIR\$($KeepaliveLauncher[0])"; Argument = "$($KeepaliveLauncher[1]) $wsl $hold" }
@@ -772,7 +772,7 @@ function Invoke-CoreRun {
   param(
     [string[]]$ArgumentList,
     [byte[]]$Stdin,
-    [string]$FilePath = 'wsl.exe'
+    [string]$FilePath = (Get-WslExe)
   )
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $FilePath

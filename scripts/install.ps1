@@ -483,10 +483,9 @@ function Get-OptionalWithTicks {
   return $ok
 }
 
-# The files of this run's folder that Windows runs or trusts, each held open from before its
-# hash is checked until the run ends. Windows lets nobody write, replace or remove a file
-# held this way, so what was checked is what runs, also in an elevated run, whose temp
-# folder the same user's other programs can write. Not the core's .sh files: WSL opens those.
+# The files of this run's folder that Windows runs or trusts, held open from before their hash
+# is checked until the run ends. Windows lets nobody change a file held this way, so what was
+# checked is what runs. Not the core's .sh files: WSL opens those.
 $script:HeldFiles = @{}
 function Lock-CheckedFile([string]$Path) {
   if ($script:HeldFiles.ContainsKey($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
@@ -1018,7 +1017,7 @@ printf '%s\n' "$v" | awk '
 # on stdin, so no word of it is quoted for wsl.exe.
 function Read-HostInstalledStage {
   $script = ($HostStageScript -replace "`r", '') + "`n"
-  $r = Invoke-HostProbe -File 'wsl.exe' -ArgumentList @('-d', $HostDistroName, '-u', 'root', '--exec', 'sh', '-s') -Stdin $script -TimeoutSec 30
+  $r = Invoke-HostProbe -File (Get-WslExe) -ArgumentList @('-d', $HostDistroName, '-u', 'root', '--exec', 'sh', '-s') -Stdin $script -TimeoutSec 30
   if ($r.Code -ne 0) { Log "Early check: the installed stage could not be read (exit $($r.Code))."; return $null }
   $lines = @(($r.Out -replace "`0", '') -split "`r?`n")
   if ($lines -contains 'stage-none') { return 'none' }

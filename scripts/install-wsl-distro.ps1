@@ -367,7 +367,9 @@ function Confirm-WslDistroImage {
 # distro `wsl --list --running` names is refused by name before any --manage step.
 # When the cap stops the install, the import step unregisters the distro it just
 # imported, so a re-run imports it afresh instead of taking the re-run path over a
-# disk never capped.
+# disk never capped. A cut there (Ctrl-C, a closed window, a power loss) runs no
+# catch, so a marker beside the import folder says the import is unfinished until
+# the disk is set (Get-WslImportMarkerPath, below).
 # A RE-RUN over a distro that is already there calls Update-WslDistroDisk instead:
 # it re-derives the cap and only GROWS the disk to it. The distro's own growth
 # takes the host's free space, so a re-run often derives a smaller cap, and
@@ -457,7 +459,7 @@ function Get-WslDistroDiskCap {
 # $false here: Set-WslDistroDisk's sparse step is then the check that decides, as
 # WSL refuses it for a disk that is attached.
 function Test-WslDistroRunning {
-  param([string]$Distro = $WslDistroName, [string]$FilePath = 'wsl.exe')
+  param([string]$Distro = $WslDistroName, [string]$FilePath = (Get-WslExe))
   $l = Invoke-WslProbe -FilePath $FilePath -ArgumentList @('--list', '--running', '--quiet')
   if (-not $l.Started -or $l.TimedOut) { return $false }
   foreach ($line in ($l.Output -replace "`0", '') -split "`r?`n") {
@@ -509,7 +511,7 @@ function Test-WslDiskHeld {
 #     might stop a distro of the user's.
 # Why says what was not done, and why.
 function Clear-WslHeldDisk {
-  param([string]$FilePath = 'wsl.exe')
+  param([string]$FilePath = (Get-WslExe))
   $not = 'so WSL was not shut down to free it'
   $l = Invoke-WslProbe -FilePath $FilePath -ArgumentList @('--list', '--running', '--quiet')
   if (-not $l.Started) { return [pscustomobject]@{ Why = "which WSL distros run could not be read (wsl --list --running did not start: $($l.StartError)), $not"; Running = @(); Wait = $true } }
@@ -549,7 +551,7 @@ function Set-WslDistroDisk {
   param(
     [long]$CapGb,
     [string]$Distro = $WslDistroName,
-    [string]$FilePath = 'wsl.exe'
+    [string]$FilePath = (Get-WslExe)
   )
   if ($CapGb -le 0) {
     throw "The WSL distro's disk cap ($CapGb GB) is not a positive size, so the disk was not set. Tell tracebloc support."
@@ -703,7 +705,7 @@ function Update-WslDistroDisk {
     [string]$Vhdx = [System.IO.Path]::Combine($Path, 'ext4.vhdx'),
     [int]$ReserveGb = $WslDiskReserveGb,
     [string]$Distro = $WslDistroName,
-    [string]$FilePath = 'wsl.exe'
+    [string]$FilePath = (Get-WslExe)
   )
   $size = Get-WslVhdxVirtualSize -Path $Vhdx
   if ($null -eq $size) {
@@ -794,7 +796,7 @@ $WslNoDistroCode = 'WSL_E_DEFAULT_DISTRO_NOT_FOUND'
 # the words, which WSL translates, and not the exit code alone: with no distro at all
 # wsl.exe can exit -1 too. ExitCode is handed on, for the callers that find a disk.
 function Get-WslDistroRegistration {
-  param([string]$Distro = $WslDistroName, [string]$FilePath = 'wsl.exe')
+  param([string]$Distro = $WslDistroName, [string]$FilePath = (Get-WslExe))
   $listed = Invoke-WslProbe -FilePath $FilePath -ArgumentList @('--list', '--quiet')
   if (-not $listed.Started) { return [pscustomobject]@{ State = 'unread'; Why = "did not start ($($listed.StartError))" } }
   if ($listed.TimedOut) { return [pscustomobject]@{ State = 'unread'; Why = "did not answer within $WslProbeTimeoutSec s" } }
@@ -808,21 +810,74 @@ function Get-WslDistroRegistration {
   return [pscustomobject]@{ State = 'absent'; Why = ''; ExitCode = $listed.ExitCode }
 }
 
-# Unregisters DISTRO after its disk step stopped the install, so that a re-run
-# imports it afresh instead of taking the re-run path over a disk never capped
-# (THE ORDER, above). Never throws: the disk step's refusal is what stops the
-# install, and this only says whether the distro is gone.
+# THE UNFINISHED IMPORT'S MARKER: a file beside the import folder, from just before
+# `wsl --import` until the disk is set. Nothing starts the distro while it is there, so
+# a distro this installer has put anything in carries none.
+function Get-WslImportMarkerPath {
+  return "$(Get-WslImportDir).unfinished"
+}
+
+function Write-WslImportMarker {
+  $path = Get-WslImportMarkerPath
+  try {
+    $parent = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force -ErrorAction Stop | Out-Null }
+    [System.IO.File]::WriteAllText($path, (Get-RecordTimestamp))
+  } catch {
+    throw "Could not write $path ($($_.Exception.Message)), the file that says the tracebloc WSL distro's import is not finished, so nothing was imported. Check that you can write to that folder, then run the install again."
+  }
+}
+
+function Clear-WslImportMarker {
+  $path = Get-WslImportMarkerPath
+  try {
+    [System.IO.File]::Delete($path)
+  } catch {
+    throw "Could not delete $path ($($_.Exception.Message)), the file that says the tracebloc WSL distro's import is not finished. Delete that file, then run the install again."
+  }
+}
+
+# Unregisters DISTRO, whose disk was never capped, so that it is imported afresh (THE
+# ORDER, above): the one this run has just imported, or with -Unfinished the one an
+# earlier run was cut on. Never throws: it only says whether the distro is gone.
 function Remove-WslDistro {
-  param([string]$Distro = $WslDistroName, [string]$FilePath = 'wsl.exe')
+  param([string]$Distro = $WslDistroName, [string]$FilePath = (Get-WslExe), [switch]$Unfinished)
+  $which = 'this run had just imported'
+  $then = 'so the next run imports it afresh'
+  if ($Unfinished) {
+    $which = 'an earlier run did not finish importing'
+    $then = 'so this run imports it afresh'
+  }
   $r = Invoke-WslProbe -FilePath $FilePath -ArgumentList @('--unregister', $Distro) -TimeoutSec $WslDiskTimeoutSec
   if ($r.Started -and -not $r.TimedOut -and $r.ExitCode -eq 0) {
-    Info "Removed the WSL distro $Distro this run had just imported, so the next run imports it afresh."
+    Info "Removed the WSL distro $Distro $which, $then."
     return
   }
   $why = "exit $($r.ExitCode): $(("$($r.Output) $($r.ErrorOutput)" -replace "`0", '' -replace '\s+', ' ').Trim())"
   if (-not $r.Started) { $why = "did not start: $($r.StartError)" }
   elseif ($r.TimedOut) { $why = "did not finish within $WslDiskTimeoutSec s" }
-  Warn "wsl --unregister $Distro did not remove the WSL distro this run had just imported ($why). Remove it with 'wsl --unregister $Distro' before running the install again, or the next run keeps its uncapped disk."
+  Warn "wsl --unregister $Distro did not remove the WSL distro $which ($why). Remove it with 'wsl --unregister $Distro' before running the install again: its disk may have no cap."
+}
+
+# A distro an earlier run was cut on before its disk was set. Removes it and returns
+# 'absent', or keeps it and returns REGISTRATION when a host record is there, readable or
+# not: it may hold the user's data. Throws when it may still be there after the removal.
+function Resolve-UnfinishedWslDistro {
+  param([object]$Registration, [string]$FilePath = (Get-WslExe))
+  $record = Get-HostRecordPath
+  if (Test-Path -LiteralPath $record) {
+    Warn "An earlier run did not finish importing the tracebloc WSL distro (in $(Get-WslImportDir)), so its disk may have no cap and could fill this drive. The distro is kept, because $record says tracebloc was installed on this computer, so it may hold your data."
+    Hint "If it holds nothing you need: 'wsl --unregister $WslDistroName' deletes the distro and everything in it, and running the install again then imports it afresh, with a cap."
+    Clear-WslImportMarker   # this run goes on to use the distro, so no later run may remove it
+    return $Registration
+  }
+  Info 'An earlier run did not finish importing the tracebloc WSL distro, so its disk may have no cap: removing it and importing it again.'
+  Remove-WslDistro -FilePath $FilePath -Unfinished
+  $now = Get-WslDistroRegistration -FilePath $FilePath
+  if ($now.State -cne 'absent') {
+    throw "The tracebloc WSL distro an earlier run did not finish importing could not be removed, so nothing was downloaded or imported. Run 'wsl --unregister $WslDistroName', then run the install again; if it says this again, tell tracebloc support."
+  }
+  return $now
 }
 
 # The import step: the distro imported, with its disk set before anything starts
@@ -832,18 +887,23 @@ function Remove-WslDistro {
 #      using it is refused before anything is imported over it;
 #   2. the rootfs is fetched and confirmed (Get-WslDistroImage) into a file of its
 #      own in the user's temp folder, deleted again whatever happens;
-#   3. `wsl --import` into the import folder, as the daily user, unelevated;
-#   4. Set-WslDistroDisk. When it stops the install, the distro just imported is
-#      unregistered.
+#   3. the import's marker (above), then `wsl --import` into the import folder, as
+#      the daily user, unelevated;
+#   4. Set-WslDistroDisk, then the marker is cleared. When either stops the install,
+#      the distro just imported is unregistered.
 # A RE-RUN over a distro that is already registered imports nothing: only
-# Update-WslDistroDisk. A list that cannot be read stops it first, before the disk
-# check and before anything is fetched. Returns 'imported' or 'present'.
+# Update-WslDistroDisk, unless Resolve-UnfinishedWslDistro removes it first. A list
+# that cannot be read stops it first, before the disk check and before anything is
+# fetched. Returns 'imported' or 'present'.
 function Import-WslDistro {
-  param([string]$FilePath = 'wsl.exe')
+  param([string]$FilePath = (Get-WslExe))
   $dir = Get-WslImportDir
   $reg = Get-WslDistroRegistration -FilePath $FilePath
   if ($reg.State -ceq 'unread') {
     throw "wsl --list $($reg.Why), so whether the tracebloc WSL distro is already on this machine cannot be told. Nothing was downloaded, imported or removed. Run the install again; if it says this again, tell tracebloc support."
+  }
+  if ($reg.State -ceq 'registered' -and (Test-Path -LiteralPath (Get-WslImportMarkerPath))) {
+    $reg = Resolve-UnfinishedWslDistro -Registration $reg -FilePath $FilePath
   }
   if ($reg.State -ceq 'registered') {
     Log "The tracebloc WSL distro is already on this machine: it is kept, and nothing is imported."
@@ -867,6 +927,7 @@ function Import-WslDistro {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     Log "Importing the tracebloc WSL distro into $dir..."
     Show-Live 'Installing the WSL distro...'
+    Write-WslImportMarker
     $import = @('--import', $WslDistroName, (ConvertTo-WindowsArgument $dir), (ConvertTo-WindowsArgument $rootfs), '--version', '2')
     $cmd = "wsl --import $WslDistroName"
     $imp = Invoke-WslProbe -FilePath $FilePath -ArgumentList $import -TimeoutSec $WslImportTimeoutSec
@@ -886,6 +947,7 @@ function Import-WslDistro {
   Log "Imported the tracebloc WSL distro into $dir"
   try {
     Set-WslDistroDisk -CapGb $cap -FilePath $FilePath
+    Clear-WslImportMarker
   } catch {
     Remove-WslDistro -FilePath $FilePath
     throw
