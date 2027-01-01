@@ -119,6 +119,23 @@
 {{ "\033[1;33m" }}Kubernetes {{ .Capabilities.KubeVersion.Major }}.{{ .Capabilities.KubeVersion.Minor | trimSuffix "+" }} is below {{ $nextFloor | trimSuffix ".0" }}:{{ "\033[0m" }} tracebloc charts released from {{ $nextDate }} need Kubernetes {{ $nextFloor | trimSuffix ".0" }} or newer, and will not install or upgrade on this cluster. Before then, upgrade the cluster to {{ $nextFloor | trimSuffix ".0" }} or newer, or keep this release on chart {{ .Chart.Version }}: run helm upgrade with --version {{ .Chart.Version }}{{ if .Values.autoUpgrade.enabled }}, and set autoUpgrade.enabled=false so the auto-upgrade stops trying newer charts{{ end }}.
 {{- end }}
 
+{{- /* The training egress check. Rendered under the SAME three conditions as
+   egress-enforcement-check.yaml: with the hook absent, `helm test --filter`
+   matches nothing and still exits 0. No --logs: helm looks for a pod named
+   after the Job and fails. */ -}}
+{{- $training := default dict (default dict .Values.networkPolicy).training }}
+{{- if and $training.enabled (not (dig "allowExternalHttps" true $training)) (dig "enforcementProbeHost" "1.1.1.1" $training) }}
+{{- $egressCheck := printf "%s-egress-enforcement-check" (include "tracebloc.fullname" .) }}
+{{- $egressBudget := add (dig "enforcementProbeTimeoutSeconds" 60 $training) 60 }}
+
+{{ "\033[1;35m" }}Check that training pods cannot reach the internet:{{ "\033[0m" }}
+  This release blocks it with a NetworkPolicy, which works only if your cluster's network plugin enforces egress rules. Nothing has checked that yet. Run:
+  {{ "\033[1;32m" }}${{ "\033[0m" }} helm test {{ .Release.Name }} -n {{ .Release.Namespace }} --filter name={{ $egressCheck }}{{ if gt (int $egressBudget) 300 }} --timeout {{ $egressBudget }}s{{ end }}
+  If it passes, the cluster blocks direct internet access from training pods. If it fails, do not assume it does: read the reason within two minutes, before the check is cleaned up:
+  {{ "\033[1;32m" }}${{ "\033[0m" }} kubectl logs -n {{ .Release.Namespace }} job/{{ $egressCheck }}
+  "NOT ENFORCED" means training pods can reach the internet: use a network plugin that enforces egress NetworkPolicy, then run the check again. Any other ending, or no log, means the check could not tell.
+{{- end }}
+
 {{ "\033[1;35m" }}Verify the deployment:{{ "\033[0m" }}
   {{ "\033[1;32m" }}${{ "\033[0m" }} kubectl get pods -n {{ "\033[0;33m" }}{{ .Release.Namespace }}{{ "\033[0m" }} -l app.kubernetes.io/instance={{ "\033[0;36m" }}{{ .Release.Name }}{{ "\033[0m" }}
   {{ "\033[1;32m" }}${{ "\033[0m" }} kubectl get pods -n {{ "\033[0;33m" }}{{ .Release.Namespace }}{{ "\033[0m" }} -l app={{ "\033[0;36m" }}manager{{ "\033[0m" }}
