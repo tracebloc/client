@@ -4,6 +4,33 @@ entries:
   - annotations:
       category: Machine Learning
     apiVersion: v2
+    appVersion: 1.18.137
+    created: "2027-01-01T17:28:11Z"
+    description: A unified Helm chart for tracebloc on AKS, EKS, bare-metal, and OpenShift
+    digest: 1181074388d86ff74035658fa66df4ee232b918337817af6afac66ad9c5f19b4
+    home: https://github.com/tracebloc/client
+    keywords:
+    - tracebloc
+    - kubernetes
+    - machine-learning
+    - aks
+    - eks
+    - openshift
+    - bare-metal
+    kubeVersion: '>=1.32.0-0'
+    maintainers:
+    - name: Tracebloc Team
+      url: https://tracebloc.com
+    name: client
+    sources:
+    - https://github.com/tracebloc/client
+    type: application
+    urls:
+    - https://github.com/tracebloc/client/releases/download/v1.18.137/client-1.18.137.tgz
+    version: 1.18.137
+  - annotations:
+      category: Machine Learning
+    apiVersion: v2
     appVersion: 1.18.136
     created: "2027-01-01T13:35:22Z"
     description: A unified Helm chart for tracebloc on AKS, EKS, bare-metal, and OpenShift
@@ -9241,6 +9268,30 @@ entries:
   ingestor:
   - apiVersion: v2
     appVersion: 0.3.0
+    created: "2027-01-01T17:28:11Z"
+    description: 'Helm chart for submitting a tracebloc data-ingestion run. Renders
+      a customer''s ingest.yaml into a ConfigMap and runs a post-install hook that
+      POSTs it to jobs-manager''s /internal/submit-ingestion-run. jobs-manager validates
+      the YAML, mints a backend token, and creates the ingestor Job directly — this
+      chart owns the config + hook artifacts, not the resulting Job or its data. '
+    digest: 812cb4afa728805c18416c65ccab87b557f4567045c36bb00dc9ff5cc9ba863b
+    home: https://github.com/tracebloc/client/tree/main/ingestor
+    keywords:
+    - tracebloc
+    - kubernetes
+    - data-ingestion
+    maintainers:
+    - email: support@tracebloc.io
+      name: tracebloc
+    name: ingestor
+    sources:
+    - https://github.com/tracebloc/client
+    type: application
+    urls:
+    - https://github.com/tracebloc/client/releases/download/v1.18.137/ingestor-0.2.10.tgz
+    version: 0.2.10
+  - apiVersion: v2
+    appVersion: 0.3.0
     created: "2027-01-01T13:35:22Z"
     description: 'Helm chart for submitting a tracebloc data-ingestion run. Renders
       a customer''s ingest.yaml into a ConfigMap and runs a post-install hook that
@@ -9479,4 +9530,4 @@ entries:
     urls:
     - https://github.com/tracebloc/client/releases/download/v1.9.123/ingestor-0.2.0.tgz
     version: 0.2.0
-generated: "2027-01-01T13:40:07.405286691Z"
+generated: "2027-01-01T17:32:45.681818381Z"
