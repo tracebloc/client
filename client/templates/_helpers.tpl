@@ -3465,13 +3465,9 @@ true
   documented alias (`staging`) lands on the same host as its canonical form and
   cannot silently route an install at the wrong backend — a defect that has happened before.
 
-  A FOURTH COPY OF THIS MAPPING, and saying so is the point. It also lives in
-  `scripts/lib/install-client-helm.sh::_backend_url`,
-  `scripts/lib/preflight.sh::_pf_backend_host`, and inline in
-  `templates/egress-reachability-check.yaml`. Helm cannot read the shell ones and
-  they cannot read this, so there is no single source available here; this is the
-  single source for TEMPLATES, and pointing the reachability check at it is a
-  refactor that belongs in its own PR rather than riding on a feature.
+  The single source for templates. The installer keeps two copies, because shell
+  cannot read Helm: `scripts/lib/credentials.sh::_backend_url` and
+  `scripts/lib/preflight.sh::_pf_backend_host`. Change all three together.
 */}}
 {{- define "tracebloc.backendUrl" -}}
 {{- $env := include "tracebloc.clientEnv" . -}}

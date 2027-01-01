@@ -22,11 +22,11 @@
   block them or the hourly auto-upgrade. Set egressReachabilityCheck.enabled=false
   to disable (e.g. a truly air-gapped cluster with no route to the backend).
 */ -}}
-{{- /* RESOLVED: the case statement below keys on dev|stg|prod and its
-     catch-all is PROD, so a documented alias like `staging` silently
-     probed api.tracebloc.io and passed for the wrong environment --
-     a reachability check that verifies a path the cluster never takes. */ -}}
+{{- /* The host comes from tracebloc.backendUrl, which resolves aliases and fails
+     the render for an environment with no backend, so the probe never tests a
+     path this cluster does not take. */ -}}
 {{- $env := include "tracebloc.clientEnv" . -}}
+{{- $backendHost := (urlParse (include "tracebloc.backendUrl" .)).host -}}
 {{- /* The probe is ONE curl bounded by -m $curlMax; the seal budget adds
        60 s for scheduling and the image pull. Derived, never typed twice. */ -}}
 {{- $curlMax := 10 -}}
@@ -75,15 +75,13 @@ spec:
             {{- include "tracebloc.proxyEnv" . | nindent 12 }}
             - name: TRACEBLOC_ENV
               value: {{ $env | quote }}
+            - name: TRACEBLOC_BACKEND_HOST
+              value: {{ $backendHost | quote }}
           command:
             - sh
             - -c
             - |
-              case "$TRACEBLOC_ENV" in
-                stg)  HOST="stg-api.tracebloc.io" ;;
-                prod) HOST="api.tracebloc.io" ;;
-                *)    echo "FAIL  TRACEBLOC_ENV=$TRACEBLOC_ENV names no tracebloc backend; only stg and prod do."; exit 1 ;;
-              esac
+              HOST="$TRACEBLOC_BACKEND_HOST"
               echo "[egress-reachability-check] TRACEBLOC_ENV=$TRACEBLOC_ENV -> probing backend reachability to https://${HOST}/ (through the proxy if one is configured)..."
               # Key the verdict on curl's EXIT CODE, not the HTTP status. With no
               # --fail, curl exits 0 for ANY HTTP response (200/401/404/5xx), so a
