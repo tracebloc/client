@@ -2,6 +2,21 @@
 
 This guide explains how to migrate from the legacy per-platform charts (`aks/`, `bm/`, `eks/`, `oc/`) to the unified `client/` chart.
 
+## The MySQL passwords are in `mysql-credentials` only
+
+**What changed.** Since 1.9.205 the chart has written the MySQL passwords into
+`mysql-credentials` and, for a rollback to an older chart, a second copy into
+`<release>-secrets`. The second copy is gone: `<release>-secrets` now holds
+`TRACEBLOC_CLIENT_ID`, `TRACEBLOC_CLIENT_PASSWORD` and
+`TRACEBLOC_POD_TOKEN_SIGNING_SECRET`, and an upgrade removes the rest from it.
+
+**What you have to do: nothing,** unless something of your own reads a MySQL
+password from `<release>-secrets`. Point it at the same key in
+`mysql-credentials`. No password changes.
+
+**The oldest version you can roll back to is 1.18.80.** It reads the MySQL
+passwords from `mysql-credentials`, as this version does.
+
 ## `ingestRunToken` is on unless you set it off
 
 **What changed.** A secure environment whose values carry no
@@ -789,9 +804,9 @@ no longer loses the MySQL passwords.
 **What you have to do: nothing.** The first upgrade copies every MySQL password
 from `<release>-secrets` into `mysql-credentials` verbatim; nothing is
 regenerated, and every pod (and the MySQL migration Job) reads the new Secret.
-The values are also still written into `<release>-secrets` for this release, so
-`helm rollback` or `helm upgrade --version` to an older chart finds them where it
-reads them.
+Later versions no longer write a second copy into `<release>-secrets`: see
+"The MySQL passwords are in `mysql-credentials` only" above for the oldest
+version you can roll back to.
 
 **After you change a MySQL password by hand**, change it in `mysql-credentials`.
 Once that Secret exists the chart reads it as a whole and ignores the copies in
@@ -806,7 +821,8 @@ database for good means deleting it with the data:
 `kubectl -n <ns> delete pvc mysql-pvc`. Backing up before an uninstall now means
 both Secrets — see `docs/MIGRATIONS.md`, Option C, step 0.
 
-**A rollback, then a roll forward.** Rolling back to an older chart leaves
+**A rollback, then a roll forward.** Rolling back to a chart older than 1.9.205,
+which is no longer supported, leaves
 `mysql-credentials` in place (Helm does not delete a `keep` resource). If a MySQL
 password changes while the older chart runs, it changes only in
 `<release>-secrets`, and the next upgrade reads the stale `mysql-credentials`.

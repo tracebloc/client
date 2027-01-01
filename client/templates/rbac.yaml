@@ -398,10 +398,11 @@ spec:
 {{- if ne .Values.clusterScope false }}
 ---
 {{/*
-  The ClusterRole edge's grant for jobs-manager's own namespace, so a stolen
-  jobs-manager token cannot read Secrets or create Jobs anywhere else. Last in
-  the file, and named like the clusterScope: false Role, so flipping it is a
-  plain update.
+  The ClusterRole edge's grant for jobs-manager's own namespace: its Secrets and
+  Jobs rules reach no other one. Other accounts live in this namespace, and
+  RBAC cannot keep jobs-manager from naming them; that is
+  jobs-manager-accounts-admission.yaml's job. Last in the file, and named like
+  the clusterScope: false Role, so flipping it is a plain update.
 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

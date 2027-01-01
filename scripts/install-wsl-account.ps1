@@ -199,6 +199,7 @@ function Clear-RetiredToolPath {
 
 # The child's command: download the installer to a file, run it only when its sha256 is the
 # pinned $TRACEBLOC_CLI_INSTALL_SHA256 (install-wsl.ps1); an empty pin or other bytes exit 97 unrun (the installer's own exit cannot be told from it, so 97 is the pin's alone).
+# The file is read once: the bytes hashed are the bytes run, so nothing can swap it in between.
 # Windows PowerShell 5.1 does not read HTTPS_PROXY, so the child makes it its default proxy first: for this download and the
 # installer's own. The child reads the variable itself, by install-base.ps1's two functions: a proxy's URL can hold a password, which must not be on its command line.
 function Get-CliInstallCommand {
@@ -207,13 +208,29 @@ function Get-CliInstallCommand {
   return "$proxy try { if (`$env:HTTPS_PROXY) { [Net.WebRequest]::DefaultWebProxy = Get-HostWebProxy }; " +
     "`$f = Join-Path ([IO.Path]::GetTempPath()) ('tracebloc-cli-install-' + [guid]::NewGuid().ToString('N') + '.ps1'); " +
     "Invoke-WebRequest -UseBasicParsing -Uri '$TRACEBLOC_CLI_INSTALL_URL' -OutFile `$f -ErrorAction Stop; " +
-    "`$got = (Get-FileHash -Algorithm SHA256 -LiteralPath `$f -ErrorAction Stop).Hash.ToLower(); " +
-    "`$s = [IO.File]::ReadAllText(`$f) } " +
+    "`$b = [IO.File]::ReadAllBytes(`$f); " +
+    "`$got = (Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new(`$b)) -ErrorAction Stop).Hash.ToLower(); " +
+    "`$s = [IO.StreamReader]::new([IO.MemoryStream]::new(`$b)).ReadToEnd() } " +
     "catch { [Console]::Error.WriteLine('The tracebloc CLI installer could not be downloaded from $TRACEBLOC_CLI_INSTALL_URL (' + `$_.Exception.Message + ')'); exit 2 } " +
     # finally, not the end of the try: a cut download or a file an antivirus scan holds throws before it, and exit 2 must not leave the .ps1 in %TEMP%.
     "finally { if (`$f) { Remove-Item -LiteralPath `$f -Force -ErrorAction SilentlyContinue } }; " +
     "if (-not '$want' -or `$got -ne '$want') { [Console]::Error.WriteLine('The tracebloc CLI installer from $TRACEBLOC_CLI_INSTALL_URL does not match its pinned sha256 ($want), so it was not run. Something between this machine and GitHub changed the file.'); exit 97 }; " +
     "Invoke-Expression `$s"
+}
+
+# Set when the CLI's installer failed its pin: from then on no stop offers `irm | iex`,
+# which would run that file unchecked. The two lines are what is said instead.
+$script:CliPinFailed = $false
+$CliPinNext = 'Something between this machine and GitHub changed the installer file. Run the installer again on a network that does not rewrite downloads:'
+$CliPinReason = 'Something between this machine and GitHub changed the file: run this installer again on a network that does not rewrite downloads.'
+
+# Stops on a CLI already here that is too old: WHY, then how to update it, which after a
+# failed pin is this installer again, on another network.
+function Stop-HostCliTooOld {
+  param([Parameter(Mandatory)][string]$Why, [string]$What = 'This tracebloc CLI is too old to register this machine',
+        [string]$Update = 'Update it')
+  if ($script:CliPinFailed) { Stop-Setup -What $What -Next $CliPinNext -Reason "$Why Its update did not match its pinned sha256, so it was not run. $CliPinReason" }
+  Stop-Setup -What $What -Next 'Update it in a new PowerShell window, then run the installer again:' -Command "irm $TRACEBLOC_CLI_INSTALL_URL | iex" -Reason "$Why $Update in a new PowerShell window with:  irm $TRACEBLOC_CLI_INSTALL_URL | iex  then run this installer again."
 }
 
 # Installs the tracebloc CLI for the user running this bootstrap: the CLI's own
@@ -230,7 +247,7 @@ function Install-HostCli {
   Show-Live 'Installing the tracebloc CLI...'
   $out = Join-Path ([System.IO.Path]::GetTempPath()) ("tracebloc-cli-install-" + [guid]::NewGuid().ToString('N') + ".log")
   $err = "$out.err"
-  $why = $null; $pinFailed = $false
+  $why = $null; $script:CliPinFailed = $false
   try {
     $p = Start-TraceblocCliInstaller -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", (Get-CliInstallCommand)) -OutFile $out -ErrFile $err
     $null = $p.Handle
@@ -239,7 +256,7 @@ function Install-HostCli {
       # until they drain ExitCode can read $null.
       try { $p.WaitForExit() } catch { }
       if ($p.ExitCode -eq 97) {
-        $pinFailed = $true; $why = "the installer it downloaded does not match its pinned sha256, so it was not run"
+        $script:CliPinFailed = $true; $why = "the installer it downloaded does not match its pinned sha256, so it was not run"
       } elseif ($p.ExitCode -ne 0) { $why = "its installer exited $(Format-ExitCode $p.ExitCode)" }
     } else {
       try { $p.Kill() } catch { }
@@ -278,13 +295,12 @@ function Install-HostCli {
     Warn "The tracebloc CLI could not be updated: $why. Using the one already here: $cli"
     return $cli
   }
-  # A file that failed its pin is never offered to `irm | iex`, which runs it unchecked.
-  if ($pinFailed) {
+  if ($script:CliPinFailed) {
     if ($Optional) {
       Warn "The tracebloc CLI could not be installed: $why. The credentials you supplied don't need it. Something between this machine and GitHub changed the file: try again later, on a network that does not rewrite downloads."
       return $null
     }
-    Stop-Setup -What "Couldn't install the tracebloc CLI" -Next 'Something between this machine and GitHub changed the installer file. Run the installer again on a network that does not rewrite downloads:' -Reason "The tracebloc CLI could not be installed: $why. It is what registers this machine. Something between this machine and GitHub changed the file: run this installer again on a network that does not rewrite downloads."
+    Stop-Setup -What "Couldn't install the tracebloc CLI" -Next $CliPinNext -Reason "The tracebloc CLI could not be installed: $why. It is what registers this machine. $CliPinReason"
   }
   if ($Optional) {
     Warn "The tracebloc CLI could not be installed: $why. The credentials you supplied don't need it. To use tracebloc from this machine, install it later in a new PowerShell window with:  irm $TRACEBLOC_CLI_INSTALL_URL | iex"
@@ -521,7 +537,7 @@ function Assert-HostCliFloor {
   if ($ver -notmatch '^\d+(\.\d+)*$') { return }
   $have = ConvertTo-FloorVersion $ver
   if (-not $have -or $have -ge (ConvertTo-FloorVersion $floor)) { return }
-  Stop-Setup -What "This tracebloc CLI is too old (v$ver) $Dot tracebloc needs v$floor" -Next 'Update it in a new PowerShell window, then run the installer again:' -Command "irm $TRACEBLOC_CLI_INSTALL_URL | iex" -Reason "The tracebloc CLI on this machine (v$ver, $Cli) is older than v$floor, the oldest version tracebloc accepts, and it could not be updated. Install it in a new PowerShell window with:  irm $TRACEBLOC_CLI_INSTALL_URL | iex  then run this installer again."
+  Stop-HostCliTooOld -What "This tracebloc CLI is too old (v$ver) $Dot tracebloc needs v$floor" -Update 'Install it' -Why "The tracebloc CLI on this machine (v$ver, $Cli) is older than v$floor, the oldest version tracebloc accepts, and it could not be updated."
 }
 
 # What `client create` would do here (`--plan`, which changes nothing): the CLI's
@@ -734,7 +750,8 @@ function Stop-CreateFailure {
                  if ($text -match 'another tracebloc account (\([^ ()]+@[^ ()]+\))') { $mail = " $($Matches[1])" }
                  $next = "Ask its owner$mail to delete it, or log in with that account,`nthen run the installer again:" }
     'old-cli'  { $what = 'This tracebloc CLI is too old to register this machine'
-                 $next = 'Update it in a new PowerShell window, then run the installer again:'; $cmd = "irm $TRACEBLOC_CLI_INSTALL_URL | iex" }
+                 if ($script:CliPinFailed) { $next = $CliPinNext }
+                 else { $next = 'Update it in a new PowerShell window, then run the installer again:'; $cmd = "irm $TRACEBLOC_CLI_INSTALL_URL | iex" } }
     'login'    { $what = 'Your login is no longer valid'
                  $next = 'Run the installer again to log in:' }
     'busy'     { $what = "tracebloc couldn't register this machine right now"
@@ -799,7 +816,7 @@ function Get-HostClientCredential {
     }
     $help = $h.Lines -join "`n"
     if ($help -notmatch '--plan') {
-      Stop-Setup -What 'This tracebloc CLI is too old to register this machine' -Next 'Update it in a new PowerShell window, then run the installer again:' -Command "irm $TRACEBLOC_CLI_INSTALL_URL | iex" -Reason "This tracebloc CLI is too old to register this machine from the installer. Update it in a new PowerShell window with:  irm $TRACEBLOC_CLI_INSTALL_URL | iex  then run this installer again."
+      Stop-HostCliTooOld -Why 'This tracebloc CLI is too old to register this machine from the installer.'
     }
 
     $file = Join-Path $dir 'client-credential.env'
@@ -843,7 +860,7 @@ function Get-HostClientCredential {
     $create = @('client', 'create', '--yes', '--name', $name, '--credential-file', $file)
     if ($Reissue) {
       if ($help -notmatch '--reissue') {
-        Stop-Setup -What 'This tracebloc CLI is too old to register this machine' -Next 'Update it in a new PowerShell window, then run the installer again:' -Command "irm $TRACEBLOC_CLI_INSTALL_URL | iex" -Reason "This tracebloc CLI can't issue a new credential to a running secure environment yet. Update it in a new PowerShell window with:  irm $TRACEBLOC_CLI_INSTALL_URL | iex  then run this installer again."
+        Stop-HostCliTooOld -Why "This tracebloc CLI can't issue a new credential to a running secure environment yet."
       }
       $create += '--reissue'
     }

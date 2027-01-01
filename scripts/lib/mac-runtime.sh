@@ -100,7 +100,7 @@ _mac_ct_pkg_url() {
 # floor, not a hard deadline, on a ~118 MB file.
 _mac_ct_fetch_pkg() {
   local dir="$1" want="${TRACEBLOC_APPLE_CONTAINER_PKG_SHA256:-}" url name
-  [[ -n "$want" ]] || { rm -rf "$dir"; error "Apple container: no pinned sha256 for the package is stamped in settings.sh -- run scripts/check-facts.sh --write."; }
+  [[ -n "$want" ]] || { rm -rf "$dir"; error "Apple container: no pinned sha256 for the package is stamped in settings.sh -- run tooling/check-facts.sh --write."; }
   url="$(_mac_ct_pkg_url)" && name="$(_mac_ct_pkg_name)" \
     || { rm -rf "$dir"; error "Apple container: cannot derive the package from TRACEBLOC_APPLE_CONTAINER_VERSION='${TRACEBLOC_APPLE_CONTAINER_VERSION:-}'."; }
   retry 3 5 curl_secure -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
@@ -136,7 +136,7 @@ _mac_ct_check_pkg() {
   local pkg="$1" team="${TRACEBLOC_APPLE_CONTAINER_TEAM_ID:-}" out rc=0 leaf
   local status_line='Status: signed by a developer certificate issued by Apple for distribution'
   local notary_line='Notarization: trusted by the Apple notary service'
-  [[ -n "$team" ]] || { echo "Apple container: no pinned Team ID is stamped in settings.sh -- run scripts/check-facts.sh --write."; return 1; }
+  [[ -n "$team" ]] || { echo "Apple container: no pinned Team ID is stamped in settings.sh -- run tooling/check-facts.sh --write."; return 1; }
   out="$(_bounded 60 pkgutil --check-signature "$pkg" 2>&1)" || rc=$?
   if [[ "$rc" -eq 0 ]] && grep -qF "$status_line" <<<"$out" && ! grep -qF "$notary_line" <<<"$out"; then
     _mac_ct_notary_pause
@@ -168,7 +168,7 @@ _mac_ct_check_pkg() {
 # later release is checked without a list here to update.
 _mac_ct_check_binaries() {
   local root="$1" team="${TRACEBLOC_APPLE_CONTAINER_TEAM_ID:-}" list f kind got out rc n=0 cli=""
-  [[ -n "$team" ]] || { echo "no pinned Team ID is stamped in settings.sh to check it against (run scripts/check-facts.sh --write)"; return 1; }
+  [[ -n "$team" ]] || { echo "no pinned Team ID is stamped in settings.sh to check it against (run tooling/check-facts.sh --write)"; return 1; }
   command -v file >/dev/null 2>&1 \
     || { echo "file(1) is not on this Mac, so this run cannot tell which of its files are programs"; return 1; }
   list="$(find "$root" -type f -perm -0100 2>/dev/null)" \
@@ -317,7 +317,7 @@ _mac_ct_pkg_due() { [[ ! -e "$1" ]]; }
 #  with `container system kernel set`. The init image is set by digest
 #  (APPLE_VMINIT_DIGEST) in the install root's own config.toml, never ~/.config, and
 #  the running system is held to it. This is the shape of ARM's canary
-#  (scripts/apple-container-pin.sh cmd_canary), which boots exactly these pins on the
+#  (tooling/apple-container-pin.sh cmd_canary), which boots exactly these pins on the
 #  e2e Mac.
 #
 #  The layout is the spike kit's: <home>/<version> is the
@@ -347,11 +347,11 @@ _mac_ct_kernel_dir() { local home; home="$(_mac_ct_home)" || return 1; printf '%
 _mac_ct_vminit_ref() {
   local image="${TRACEBLOC_APPLE_VMINIT_IMAGE:-}" digest="${TRACEBLOC_APPLE_VMINIT_DIGEST:-}"
   if [[ ! "$image" =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)+$ ]]; then
-    echo "Apple container: the stamped init image repository is '${image}', not a bare registry path like ghcr.io/org/vminit (run scripts/check-facts.sh --write)."
+    echo "Apple container: the stamped init image repository is '${image}', not a bare registry path like ghcr.io/org/vminit (run tooling/check-facts.sh --write)."
     return 1
   fi
   if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "Apple container: the stamped init image digest is '${digest}', not sha256:<64 hex> (run scripts/check-facts.sh --write)."
+    echo "Apple container: the stamped init image digest is '${digest}', not sha256:<64 hex> (run tooling/check-facts.sh --write)."
     return 1
   fi
   printf '%s@%s' "$image" "$digest"
@@ -364,11 +364,11 @@ _mac_ct_check_pins() {
   local ref
   ref="$(_mac_ct_vminit_ref)" || { echo "$ref"; return 1; }
   if [[ ! "${TRACEBLOC_MAC_KERNEL_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "Apple container: the stamped kernel sha256 is '${TRACEBLOC_MAC_KERNEL_SHA256:-}', not 64 hex digits (run scripts/check-facts.sh --write)."
+    echo "Apple container: the stamped kernel sha256 is '${TRACEBLOC_MAC_KERNEL_SHA256:-}', not 64 hex digits (run tooling/check-facts.sh --write)."
     return 1
   fi
   if [[ ! "${TRACEBLOC_MAC_KERNEL_IMAGE:-}" =~ ^ghcr\.io(/[a-z0-9._-]+)+$ ]]; then
-    echo "Apple container: the stamped kernel repository is '${TRACEBLOC_MAC_KERNEL_IMAGE:-}', not a ghcr.io path (run scripts/check-facts.sh --write)."
+    echo "Apple container: the stamped kernel repository is '${TRACEBLOC_MAC_KERNEL_IMAGE:-}', not a ghcr.io path (run tooling/check-facts.sh --write)."
     return 1
   fi
 }

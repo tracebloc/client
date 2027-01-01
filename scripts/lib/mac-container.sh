@@ -521,7 +521,7 @@ _mac_ct_node_dir() { local home; home="$(_mac_ct_home)" || return 1; printf '%s/
 _mac_ct_node_image() {
   local digest="${TB_K3S_IMAGE_ARM64_DIGEST:-}" ref
   if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "Apple container: the stamped k3s node image digest is '${digest}', not sha256:<64 hex> (run scripts/check-facts.sh --write)."
+    echo "Apple container: the stamped k3s node image digest is '${digest}', not sha256:<64 hex> (run tooling/check-facts.sh --write)."
     return 1
   fi
   ref="$(_native_k3s_image_ref "${TB_K3S_PIN_K8S_VERSION:-}" 2>&1)" \

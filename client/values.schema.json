@@ -1500,11 +1500,11 @@
             "prodDigestServiceDb": {
               "type": "string",
               "pattern": "^(sha256:[a-f0-9]{64})?$",
-              "description": "Prod reproducibility pin (sha256:<64 hex>), applied when `prodPin` resolves true (i.e. CLIENT_ENV resolves to prod) on every prod secure environment. A CHART DEFAULT by design: `helm upgrade --reset-then-reuse-values` (the fleet auto-upgrade) adopts new chart defaults but re-applies stored user-supplied values, so only a default can update an installed secure environment. Must be a multi-arch index; resolve with scripts/resolve-ingestor-digest.sh --write. Empty = float on channelTags.prod."
+              "description": "Prod reproducibility pin (sha256:<64 hex>), applied when `prodPin` resolves true (i.e. CLIENT_ENV resolves to prod) on every prod secure environment. A CHART DEFAULT by design: `helm upgrade --reset-then-reuse-values` (the fleet auto-upgrade) adopts new chart defaults but re-applies stored user-supplied values, so only a default can update an installed secure environment. Must be a multi-arch index; resolve with resolve-ingestor-digest.sh --write. Empty = float on channelTags.prod."
             },
             "pinnedImageLabels": {
               "type": "object",
-              "description": "What each chart-pinned ingestor image says about itself, keyed by its canonical digest: `version` is its org.opencontainers.image.version label, `capabilities` its io.tracebloc.ingestor.capabilities label (omitted when the image has none). Rendered onto jobs-manager as TRACEBLOC_INGESTOR_IMAGE_VERSION / TRACEBLOC_INGESTOR_CAPABILITIES only when the effective ingestor digest has an entry. Read off the image with scripts/ingestor-pin-labels.sh; CI checks every entry against its image.",
+              "description": "What each chart-pinned ingestor image says about itself, keyed by its canonical digest: `version` is its org.opencontainers.image.version label, `capabilities` its io.tracebloc.ingestor.capabilities label (omitted when the image has none). Rendered onto jobs-manager as TRACEBLOC_INGESTOR_IMAGE_VERSION / TRACEBLOC_INGESTOR_CAPABILITIES only when the effective ingestor digest has an entry. Read off the image with ingestor-pin-labels.sh; CI checks every entry against its image.",
               "propertyNames": {
                 "pattern": "^sha256:[a-f0-9]{64}$"
               },
@@ -1637,7 +1637,7 @@
             "digestRegistry": {
               "type": "string",
               "pattern": "^([A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)?$",
-              "description": "The registry `digests` was resolved on -- a bare host (optional :port and /path), spelled exactly as images.traceblocRegistry or global.imageRegistry would be. Written by scripts/resolve-training-digests.sh beside the map. The map (and `capabilities`) are rendered ONLY when this equals the registry the secure environment pulls training images from (JOB_IMAGE_HOST: global.imageRegistry, else images.traceblocRegistry, else the chart default); on any other registry neither renders and training pods float on :<CLIENT_ENV>. Empty is honoured nowhere. A mirror that holds the exact digests opts in by setting this to its own host."
+              "description": "The registry `digests` was resolved on -- a bare host (optional :port and /path), spelled exactly as images.traceblocRegistry or global.imageRegistry would be. Written by resolve-training-digests.sh beside the map. The map (and `capabilities`) are rendered ONLY when this equals the registry the secure environment pulls training images from (JOB_IMAGE_HOST: global.imageRegistry, else images.traceblocRegistry, else the chart default); on any other registry neither renders and training pods float on :<CLIENT_ENV>. Empty is honoured nowhere. A mirror that holds the exact digests opts in by setting this to its own host."
             },
             "digests": {
               "type": "object",
@@ -1659,7 +1659,7 @@
             "engineCommit": {
               "type": "string",
               "pattern": "^[0-9a-f]{40}$",
-              "description": "The full 40-hex tracebloc-engine commit the pinned images were built from, DERIVED from every pinned image's org.opencontainers.image.revision label (tracebloc-engine scripts/oci_labels.py) by scripts/resolve-training-digests.sh, which reads THIS pattern before writing and refuses when the images disagree or carry no label. Never hand-typed; refused by the template when `digests` is empty."
+              "description": "The full 40-hex tracebloc-engine commit the pinned images were built from, DERIVED from every pinned image's org.opencontainers.image.revision label (tracebloc-engine scripts/oci_labels.py) by resolve-training-digests.sh, which reads THIS pattern before writing and refuses when the images disagree or carry no label. Never hand-typed; refused by the template when `digests` is empty."
             },
             "macosBundle": {
               "type": "object",
@@ -1685,7 +1685,7 @@
             "capabilities": {
               "type": "string",
               "pattern": "^([a-z][a-z0-9_-]*(:[a-z0-9][a-z0-9_.-]*)?(,[a-z][a-z0-9_-]*(:[a-z0-9][a-z0-9_.-]*)?)*)?$",
-              "description": "Comma-separated engine capability tokens, DERIVED from the pinned images' io.tracebloc.engine.capabilities label by scripts/resolve-training-digests.sh (which reads THIS pattern before writing, so the two cannot drift). A token is plain (`ddp`, `per_rank_split`) or parameterised `name:value` (`min-micro-batch:2`, `loss-coupled:embeddings` --.py PARAMETER_SEPARATOR), which client-runtime's engine_capabilities.capability_parameters reads. Never hand-typed; refused by the template when `digests` is empty."
+              "description": "Comma-separated engine capability tokens, DERIVED from the pinned images' io.tracebloc.engine.capabilities label by resolve-training-digests.sh (which reads THIS pattern before writing, so the two cannot drift). A token is plain (`ddp`, `per_rank_split`) or parameterised `name:value` (`min-micro-batch:2`, `loss-coupled:embeddings` --.py PARAMETER_SEPARATOR), which client-runtime's engine_capabilities.capability_parameters reads. Never hand-typed; refused by the template when `digests` is empty."
             },
             "parents": {
               "type": "object",
@@ -1723,7 +1723,7 @@
                   }
                 }
               },
-              "description": "arch -> the torch parent every pinned image of that arch builds FROM: {repository, digest, platforms}. DERIVED by scripts/resolve-training-digests.sh from the pinned images' io.tracebloc.engine.torch-parent label, in the same read that yields `capabilities`; written only when every pinned image of the arch names ONE parent (no entry when the images disagree or carry no label). Keys are closed to definitions.trainingArch, the same domain `digests` keys on; only gpu is written today. Renders ConfigMap <release>-training-prepull, a Job manifest the installer applies after readiness and never waits on, only where the map itself renders. Never hand-typed; refused by the template when `digests` is empty."
+              "description": "arch -> the torch parent every pinned image of that arch builds FROM: {repository, digest, platforms}. DERIVED by resolve-training-digests.sh from the pinned images' io.tracebloc.engine.torch-parent label, in the same read that yields `capabilities`; written only when every pinned image of the arch names ONE parent (no entry when the images disagree or carry no label). Keys are closed to definitions.trainingArch, the same domain `digests` keys on; only gpu is written today. Renders ConfigMap <release>-training-prepull, a Job manifest the installer applies after readiness and never waits on, only where the map itself renders. Never hand-typed; refused by the template when `digests` is empty."
             }
           }
         },
@@ -1744,7 +1744,7 @@
               "pattern": "^(sha256:[a-f0-9]{64})?$"
             }
           },
-          "description": "The control-plane digests a PROD secure environment runs (the chart is the lockfile), keyed by the published image name tracebloc/<name>. Empty in git: every value ships \"\". A published chart release carries the digests its release recorded, stamped into a copy of values.yaml before helm package (scripts/stamp-control-plane-digests.sh, from the release's control-plane-digests.json). Honoured only when the resolved CLIENT_ENV is prod, the image's own images.<image>.digest is empty, and prodDigestsRegistry equals the registry this release pulls from; otherwise the map is not read and the image floats. requests-proxy has no entry: it follows the jobs-manager pin. An empty value floats that image. The key set is closed: scripts/tests/control-plane-prod-digests.sh holds it equal to the chart's control-plane images."
+          "description": "The control-plane digests a PROD secure environment runs (the chart is the lockfile), keyed by the published image name tracebloc/<name>. Empty in git: every value ships \"\". A published chart release carries the digests its release recorded, stamped into a copy of values.yaml before helm package (stamp-control-plane-digests.sh, from the release's control-plane-digests.json). Honoured only when the resolved CLIENT_ENV is prod, the image's own images.<image>.digest is empty, and prodDigestsRegistry equals the registry this release pulls from; otherwise the map is not read and the image floats. requests-proxy has no entry: it follows the jobs-manager pin. An empty value floats that image. The key set is closed: scripts/tests/control-plane-prod-digests.sh holds it equal to the chart's control-plane images."
         },
         "prodDigestsRegistry": {
           "type": "string",

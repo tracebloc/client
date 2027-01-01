@@ -104,7 +104,7 @@ _assert_download_size() {
   # whose curl mocks write tiny fixture files); unset in production, so the real
   # per-tool floor passed as $2 applies. $4 (optional) is the caller's mktemp -d
   # tree to remove before erroring, so a truncated transfer cleans up its partial
-  # payload exactly like the checksum-mismatch branches do (Bugbot). $5 (optional)
+  # payload exactly like the checksum-mismatch branches do. $5 (optional)
   # names the hosts to allowlist when the download does not come from the tool hosts
   # below (the Apple container kernel is pulled from ghcr.io).
   local file="$1" min="${TRACEBLOC_MIN_DOWNLOAD_BYTES:-$2}" label="$3" cleanup="${4:-}" size=0

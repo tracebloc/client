@@ -231,7 +231,7 @@ _fetch_kubectl() {
   tmpdir="$(mktemp -d)"
   # A stall floor, not a hard --max-time: kubectl is a ~50 MB binary, and a hard
   # cap would fail a slow-but-healthy link. These flags are also how curl_secure
-  # knows not to add its default deadline here (Bugbot).
+  # knows not to add its default deadline here.
   retry 3 5 curl_secure -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
     "$url" -o "${tmpdir}/kubectl"
   # Catch a truncated/blocked transfer as a TRANSFER failure before the checksum
@@ -310,7 +310,7 @@ _ensure_unpack_tools() {
     _real_sudo -v || error "Couldn't get administrator rights to install ${missing[*]}. Ask an administrator to install ${missing[*]}, then re-run this installer."  # set-u-safe: the empty-missing check above returns first
     # Tier 0 skips preflight_sudo, so keep the just-primed ticket warm ourselves:
     # the dpkg-lock wait below can outlast sudo's timestamp, and an expired
-    # ticket re-prompts invisibly behind the spinner (Bugbot r2). Same pattern
+    # ticket re-prompts invisibly behind the spinner. Same pattern
     # as preflight_sudo; install_cleanup kills the pid on ANY exit, and we kill
     # it right after the installs — the zero-privilege tier shouldn't hold a
     # warm admin ticket a second longer than needed.
@@ -319,14 +319,14 @@ _ensure_unpack_tools() {
     # Register OUR pid for install_cleanup only when no preflight keepalive
     # owns the global — on the Tier 1/2 recovery path SUDO_KEEPALIVE_PID is
     # preflight_sudo's, and clobbering (or later killing) it would let the
-    # remaining privileged steps re-prompt behind a spinner (Bugbot r3).
+    # remaining privileged steps re-prompt behind a spinner.
     if [ -z "${SUDO_KEEPALIVE_PID:-}" ]; then
       SUDO_KEEPALIVE_PID=$_unpack_keepalive
     fi
   fi
   # Tier 0 also skips the full flow's apt_wait_for_lock — on a freshly-booted
   # Debian/Ubuntu host apt-daily can hold the dpkg lock for minutes, and apt
-  # would sit on it invisibly behind the spinner (Bugbot r2). Bounded + visible;
+  # would sit on it invisibly behind the spinner. Bounded + visible;
   # no-op off apt distros. Runs after the priming above so its own sudo calls
   # never prompt mid-spinner.
   apt_wait_for_lock
@@ -345,7 +345,7 @@ _ensure_unpack_tools() {
     error "Couldn't install ${missing[*]} (needed to unpack Helm). Install with your package manager, then re-run this installer."  # set-u-safe: the empty-missing check above returns first
   fi
   # Kill only the keepalive WE started — never a preflight_sudo one that the
-  # rest of the full flow still relies on (Bugbot r3).
+  # rest of the full flow still relies on.
   if [ -n "$_unpack_keepalive" ]; then
     kill "$_unpack_keepalive" 2>/dev/null || true
     if [ "${SUDO_KEEPALIVE_PID:-}" = "$_unpack_keepalive" ]; then

@@ -285,7 +285,7 @@ ing_digest=$(env_value_alias TRACEBLOC_INGESTOR_IMAGE_DIGEST INGESTOR_IMAGE_DIGE
 # ---------------------------------------------------------------------------
 # The training-image TAG comes from the render, not from a default.
 #
-# Bugbot, High, and correct: the first version defaulted --env to prod and
+# The first version defaulted --env to prod and
 # stamped that onto the task images while every other line in the output came
 # from the render. A values file selecting `stg` therefore produced `:prod` task
 # images beside `:stg` control-plane images -- the operator mirrors the wrong
@@ -360,8 +360,8 @@ else
   # host still enumerates via TRACEBLOC_REGISTRY_URL or TRACEBLOC_TASK_REPOS.
   page="${TRACEBLOC_REGISTRY_URL:-https://hub.docker.com/v2/repositories/${REGISTRY_NAMESPACE}/?page_size=100}"
   while [ -n "$page" ]; do
-    # curl's OWN stderr is kept and shown. Bugbot, medium, and it matters here
-    # more than usual: this script exists for blocked-registry and TLS-inspecting
+    # curl's OWN stderr is kept and shown. It matters here more
+    # than usual: this script exists for blocked-registry and TLS-inspecting
     # sites, and behind a break-and-inspect proxy the real failure is the CA
     # trust path, not a missing task list. Discarding the diagnostic and
     # suggesting TRACEBLOC_TASK_REPOS showed the operator the ONE remedy that
@@ -423,7 +423,7 @@ else
       esac
       exit 1
     fi
-    # FAILS CLOSED (rule 3). Bugbot, High, and correct: the first version wrote
+    # FAILS CLOSED (rule 3). The first version wrote
     # `2>/dev/null || echo ""` and `|| true` here, and never preflighted python3.
     # A missing interpreter, a truncated body, or a later page that failed to
     # parse all read as "no more names" -- so after ONE successful page the

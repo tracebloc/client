@@ -148,7 +148,7 @@ _release_client_fallback() {
 # installer PLACES the binary (TRACEBLOC_TOOLS_DIR/<tool>). On failure we remove that path
 # ONLY when the binary that actually ran is that exact file (same inode, `-ef`).
 # So: a broken binary WE installed there (fresh OR left by a prior run) is cleared,
-# letting a re-run self-heal (Bugbot: otherwise `has` stays true → stuck loop);
+# letting a re-run self-heal (otherwise `has` stays true → stuck loop);
 # but a package manager's copy that lives elsewhere on PATH is never deleted — the
 # resolved binary won't match our path (reviewer). Callers may pass --rm on every
 # path; the `-ef` guard sorts out ownership.

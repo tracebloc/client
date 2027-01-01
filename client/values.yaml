@@ -1089,7 +1089,7 @@ telemetryCollector:
   # `block_on_overflow` and `sizer: bytes` on a persistent queue need 0.130 or
   # later, and the Collector rejects configuration keys it does not know, so an
   # older build would not start on any node. A digest render carries no tag, so
-  # `scripts/otelcol-components.sh chart` holds the declared `tag:` below to that
+  # `otelcol-components.sh chart` holds the declared `tag:` below to that
   # floor, and checks that the render applies the pin.
   image:
     registry: ghcr.io
@@ -1444,7 +1444,7 @@ images:
   # pinned engine predates DDP stays at one GPU by construction.
   #
   # NEVER HAND-TYPE `capabilities`. It is DERIVED from the pinned digests by the
-  # same step that writes them (scripts/resolve-training-digests.sh):
+  # same step that writes them (resolve-training-digests.sh):
   # the resolver reads the label off each pinned image's config, once,
   # at pin time, refuses to write when the label cannot be read (unreadable is
   # not empty), and writes the two keys together. A capability typed beside a pin
@@ -1487,7 +1487,7 @@ images:
   # TRACEBLOC_APPLE_GPU_BUNDLE_DIGEST; otherwise every Mac job runs on the CPU.
   # NEVER HAND-TYPE it; the chart refuses it with an empty `digests`.
   #
-  # THE MAP BELOW IS RESOLVER OUTPUT, never a hand edit: scripts/resolve-
+  # THE MAP BELOW IS RESOLVER OUTPUT, never a hand edit: resolve-
   # training-digests.sh --write writes `digests`, `capabilities`,
   # `digestRegistry`, `engineCommit`, (when the images agree on one) `parents`
   # and (when its float exists) `macosBundle` together, from ghcr.io's `:prod`
@@ -1675,7 +1675,7 @@ images:
       # Do not restate the float's current version here. Any version written
       # into this comment is stale the moment the next release ships, and a
       # stale one reads as reassurance ("only two patches behind") for a gap
-      # that may be much larger. scripts/check-digest-drift.sh is what tracks
+      # that may be much larger. check-digest-drift.sh is what tracks
       # it; it compares the float against `prodDigestServiceDb` on a schedule,
       # and the digest-drift watch opens the pin PR when they part company.
       # Moving to a new line is a person's change: this value, the literal in
@@ -1699,28 +1699,28 @@ images:
     # it cannot fail the render or run the build it named.
     #
     # A canonical multi-arch index, resolved, never hand-typed:
-    # `scripts/resolve-ingestor-digest.sh` prints the `channelTags.prod` float's
+    # `resolve-ingestor-digest.sh` prints the `channelTags.prod` float's
     # index and `--write` patches this line. No Chart.yaml bump: the release
     # train numbers the client chart, so the next release publishes it. CI's
     # `ingestor-multiarch` job checks it on every PR.
     #
     # The digest-drift watch moves this pin by pull request, within its line:
     # when the `channelTags.prod` float names a newer release on its line,
-    # scripts/verify-ingestor-release.sh re-verifies it and
-    # scripts/ingestor-auto-pin.sh rewrites the pin, the paragraph below and its
+    # verify-ingestor-release.sh re-verifies it and
+    # ingestor-auto-pin.sh rewrites the pin, the paragraph below and its
     # `pinnedImageLabels` entry. A check that fails keeps the watch red and
     # opens nothing (docs/SECURITY.md §4.1.1).
     #
-    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.50** — VERIFIED
-    # against ghcr.io 2026-12-31 by scripts/verify-ingestor-release.sh in the
+    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.56** — VERIFIED
+    # against ghcr.io 2027-01-01 by verify-ingestor-release.sh in the
     # digest-drift watch: a linux/amd64 + linux/arm64 OCI image index, the
-    # digest the `0.13` float, the `0.13.50` tag and the v0.13.50 GitHub Release
+    # digest the `0.13` float, the `0.13.56` tag and the v0.13.56 GitHub Release
     # name, with one version and revision label on both platforms; revision
-    # 1aaee6d, on main and named by refs/tags/v0.13.50; SLSA provenance and a
+    # 0babfa7, on main and named by refs/tags/v0.13.56; SLSA provenance and a
     # cosign keyless signature from data-ingestors' release-image.yml at
-    # refs/tags/v0.13.50. What the release changes is in its GitHub Release
+    # refs/tags/v0.13.56. What the release changes is in its GitHub Release
     # notes and in the pin PR, which the watch opened.
-    prodDigestServiceDb: "sha256:5ae69ba501465dc87db280db41f6bddf46f98035bb531fae56f98e145f973838"
+    prodDigestServiceDb: "sha256:18914b7373cfcb2bd14182f833e0c398e85a42c43b483e69352080b6d3a40afb"
 
     # -- What each chart-pinned ingestor image says about itself, keyed by its
     # digest. When the digest `tracebloc.ingestorDigest`
@@ -1743,14 +1743,14 @@ images:
     #                 before the one that ships it -- so "no label" never reads
     #                 as "can do nothing".
     #
-    # READ OFF THE IMAGE, NEVER TYPED: `scripts/ingestor-pin-labels.sh <digest>`
+    # READ OFF THE IMAGE, NEVER TYPED: `ingestor-pin-labels.sh <digest>`
     # prints the entry, and CI's `ingestor-multiarch` job fails when a chart pin
     # (prodDigestServiceDb, digest) has no entry, when an entry
     # disagrees with its image's labels, or when an entry names a digest no
     # chart pin uses. Moving a pin therefore means re-running the script.
     pinnedImageLabels:
-      "sha256:5ae69ba501465dc87db280db41f6bddf46f98035bb531fae56f98e145f973838":
-        version: "0.13.50"
+      "sha256:18914b7373cfcb2bd14182f833e0c398e85a42c43b483e69352080b6d3a40afb":
+        version: "0.13.56"
         capabilities: "ingest:v1,layout:4,multi_label_text_classification:fasta,object_detection:manifestless,option:example,tabular_classification:wide-table,tabular_regression:wide-table,task:causal_language_modeling,task:embeddings,task:image_classification,task:keypoint_detection,task:masked_language_modeling,task:multi_label_text_classification,task:object_detection,task:semantic_segmentation,task:sentence_pair_classification,task:seq2seq,task:tabular_classification,task:tabular_regression,task:text_classification,task:text_regression,task:time_series_classification,task:time_series_forecasting,task:time_to_event_prediction,task:token_classification,text_classification:fasta,text_regression:fasta,time_series_forecasting:named-time-column,token_classification:fasta"
 
     # -- Whether `prodDigestServiceDb` applies on this edge. Default true, which means
@@ -2063,7 +2063,7 @@ resources:
   # What this is NOT: the final trim. Re-derive from the load run; do not
   # hand-tune here. Guards that read these values: control-plane-footprint.sh
   # (ceiling), the generated embed in scripts/lib/install-client-helm.sh
-  # (scripts/gen-footprint-embed.sh --check), envelope-schedulability.sh.
+  # (gen-footprint-embed.sh --check), envelope-schedulability.sh.
   mysql:
     requests:
       cpu: "150m"

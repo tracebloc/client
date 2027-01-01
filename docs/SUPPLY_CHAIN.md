@@ -78,7 +78,7 @@ of an older or pre-release tag would serve a *different release's* bytes and fai
 the signature check. **Release assets are per-tag and immutable**, so they are the
 correct transport. Only the maintainer/`TRACEBLOC_ALLOW_UNVERIFIED=1` path reads
 the tree, from `TRACEBLOC_SOURCE_REPO` (default `tracebloc/client`; point it at a
-public fork whose branch you pushed — `tracebloc/client-dev` is private, so its raw
+public fork whose branch you pushed — the source repository is private, so its raw
 URLs need a token). On the customer path every fetched byte is verified against
 the signed manifest, so the transport is not a trust boundary. The dev path is
 unverified by name: the tree carries no manifest (it is generated where it is
@@ -206,7 +206,9 @@ workflow, both already trusted by the CLI's verification path.
 job (runs on `release: published`, same trigger as the chart publish) that:
 
 1. Checks out the **released tag** (`github.event.release.tag_name`).
-2. Installs cosign (`sigstore/cosign-installer`, pinned `v2.6.6`).
+2. Installs cosign (`sigstore/cosign-installer`, pinned `v3.1.7`). Every signing step
+   sets `COSIGN_NEW_BUNDLE_FORMAT` and `COSIGN_USE_SIGNING_CONFIG` to `false`, so the
+   signatures stay in the legacy format the installers' cosign v2 reads.
 3. Runs `tooling/gen-manifest.sh` to generate `manifest.sha256` from the
    exact `FILES` the bootstrap fetches — the script cross-checks the two `FILES`
    lists and fails on drift, so a sub-script can never ship unlisted.
@@ -298,7 +300,7 @@ this PR, and some depend on repo settings or one-time decisions:
    pin the signer to the exact release workflow on a tag ref,
    `https://github.com/tracebloc/(client|client-dev)/.github/workflows/release-helm-chart.yaml@refs/tags/v*`,
    anchored at the start. Two repo names on purpose: the source repo was
-   renamed `tracebloc/client` → `tracebloc/client-dev` on 2026-09-17 and the
+   renamed from `tracebloc/client` to the second name on 2026-09-17, and the
    public `tracebloc/client` became a releases-only mirror. The keyless cert's
    SAN names the repo that *ran* the workflow, so every release cut before the
    rename carries the old name and every release after it the new one; both
@@ -316,14 +318,14 @@ this PR, and some depend on repo settings or one-time decisions:
    it.** It used to read *"protect `release-helm-chart.yaml` and
    the `gen-manifest.sh` FILES list under CODEOWNERS"*, i.e. path rules naming a
    human owner. Those rules are gone: `.github/CODEOWNERS` is now the single
-   `* @tracebloc-review` rule, human code-owner auto-request was removed
-   fleet-wide, and a path rule re-added here would contradict that file's own
-   header.
+   `*` rule naming the automated review account, human code-owner auto-request
+   was removed fleet-wide, and a path rule re-added here would contradict that
+   file's own header.
 
    **What covers a trust-root change now, stated plainly:** the `*` rule makes
-   `@tracebloc-review` a code owner of every path — `release-helm-chart.yaml`
+   that account a code owner of every path — `release-helm-chart.yaml`
    and `gen-manifest.sh` included — so a change to the signer identity is still
-   auto-requested to, and reviewed by, that account. It is an automated review,
+   auto-requested from it. That is an automated review,
    not a named human's, and **nothing auto-requests a human on such a change any
    more.** If you want a named human on a trust-root change, the PR author adds
    them by name; that is a convention, not a gate. Whether an owner line gates
@@ -353,7 +355,7 @@ cosign verify-blob \
 
 # Then confirm a sub-script matches the manifest. The sub-scripts ship as flat
 # RELEASE ASSETS addressed by basename (the public mirror carries no source tree
-# after the client → client-dev rename), so fetch from $BASE, not
+# since the source repo was renamed), so fetch from $BASE, not
 # raw.githubusercontent:
 curl -fsSL "$BASE/provision.sh" \
   | sha256sum  # compare to the "scripts/lib/provision.sh" line in manifest.sha256

@@ -333,8 +333,8 @@ _main_dispatch() {
   # the EXIT trap so no post-install cleanup message fires. Accept both the bootstrap
   # positional (`… | bash -s -- prepare-host`) and the direct flag, AT ANY POSITION —
   # install.sh's bailout exemption scans all args, so a run like `--force prepare-host`
-  # must dispatch here too, never fall through into a (forced) full provision as the admin
-  # (Bugbot r4). --print: list every command prepare-host would run as root, and run none.
+  # must dispatch here too, never fall through into a (forced) full provision as the admin.
+  # --print: list every command prepare-host would run as root, and run none.
   # Read from the arguments only, never the environment.
   local _a_ph _a_pr
   TRACEBLOC_PREPARE_PRINT=""
@@ -381,7 +381,7 @@ _main_begin() {
   # outcome event. Everything above is terminal and touches nothing: --help exits 0,
   # --diagnose clears the EXIT trap, and prepare-host swaps it for a lightweight reaper.
   # Without this latch, a `--help` emitted install.run.succeeded and inflated the
-  # denominator of the failure rate the ticket exists to produce (Bugbot).
+  # denominator of the failure rate the ticket exists to produce.
   #
   # NOT covered, deliberately: prepare-host. It is a different command with its
   # own registry component (§10.1 gives `installer` the components install /

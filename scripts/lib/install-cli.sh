@@ -257,7 +257,7 @@ _verify_tracebloc_cli() {
         # Only claim an upgrade when we CONFIRMED a new version. If the post-install
         # `tracebloc version` probe came back empty ($ver=""), we can't tell whether
         # anything changed — fall through to the neutral "up to date" rather than a
-        # bare "updated" with no version to back it up (Bugbot: false updated verdict).
+        # bare "updated" with no version to back it up.
         success "tracebloc CLI updated · v${TB_CLI_OLD_VER} → v${ver}"
       elif [[ -n "${TB_CLI_OLD_VER:-}" ]]; then
         success "tracebloc CLI up to date${ver:+ · v${ver}}"

@@ -437,15 +437,18 @@ _nvidia_toolkit_repo_files_readable() {
   return 0
 }
 
-# _nvidia_toolkit_key_fetch DEST -- NVIDIA's repository key into DEST, refused (error)
-# unless it holds exactly one primary key and that key is TB_NVIDIA_TOOLKIT_SIGNER_FPR.
-# An empty pin, a key gpg cannot read and a second key all refuse: fail closed.
+# _nvidia_toolkit_key_fetch DEST -- NVIDIA's repository key into DEST. 1, and no DEST,
+# when it could not be downloaded: the caller goes on without the toolkit. A key that was
+# downloaded is refused (error) unless it holds exactly one primary key and that key is
+# TB_NVIDIA_TOOLKIT_SIGNER_FPR. An empty pin, a key gpg cannot read and a second key all
+# refuse: fail closed. The caller reads the exit code, so `set -e` is off in here: every
+# command that matters has its own `||`.
 # --print downloads nothing, so it checks nothing: the writes it feeds are listed.
 _nvidia_toolkit_key_fetch() {
   local dest="$1" fprs="" gpg_home gpg_out gpg_rc=0 gpg_said
   if tb_root_planning; then return 0; fi
   curl_secure -fsSL --max-time 30 "https://nvidia.github.io/libnvidia-container/gpgkey" -o "$dest" \
-    || error "Couldn't download the NVIDIA container toolkit's repository key. Check this machine's access to nvidia.github.io, then re-run."
+    || { rm -f "$dest"; return 1; }
   # gpg reads the key in a homedir of its own: it stops where it cannot create ~/.gnupg
   # (HOME at a missing directory, or a user whose home is missing).
   gpg_home="$(mktemp -d)" || error "Couldn't make a temporary directory to read the NVIDIA container toolkit's repository key in."
@@ -465,12 +468,28 @@ _nvidia_toolkit_key_fetch() {
   fi
 }
 
+# _nvidia_toolkit_missed VERB [KEEP] -- the toolkit did not come from nvidia.github.io:
+# TB_NVIDIA_TOOLKIT_MISSED says so, for the caller's CPU-mode warning. The repository files
+# this run wrote go, because dnf stops every later command on a repository it cannot
+# reach. KEEP, not empty, leaves them: this run wrote none, or the machine had them before.
+_nvidia_toolkit_missed() {
+  TB_NVIDIA_TOOLKIT_MISSED="this machine couldn't ${1} NVIDIA's container toolkit from nvidia.github.io"
+  [[ -z "${2:-}" ]] || return 0
+  tb_root rm -f "$TB_NVIDIA_TOOLKIT_APT_LIST" "$TB_NVIDIA_TOOLKIT_KEYRING" "$TB_NVIDIA_TOOLKIT_YUM_REPO" "$TB_NVIDIA_TOOLKIT_YUM_KEY" \
+    || warn "Couldn't remove NVIDIA's repository files. If the package manager fails on nvidia.github.io, remove ${TB_NVIDIA_TOOLKIT_APT_LIST} or ${TB_NVIDIA_TOOLKIT_YUM_REPO}."
+}
+
 # _nvidia_container_toolkit_package -- nvidia-container-toolkit from NVIDIA's
-# repository, unless an nvidia-ctk that answers is already here. It touches no
+# repository, unless an nvidia-ctk that answers is already here. A key or a package that
+# cannot be had from nvidia.github.io stops nothing: TB_NVIDIA_TOOLKIT_MISSED is set and
+# the install goes on in CPU mode. A key that is not the pinned one stops it. It touches no
 # container runtime: k3s-gpu.sh's _native_k3s_gpu_prepare runs it, then writes the CDI
 # spec (slim client 1.1i).
 _nvidia_container_toolkit_package() {
+  local keep=""
+  TB_NVIDIA_TOOLKIT_MISSED=""
   log "Setting up NVIDIA container toolkit"
+  if [[ -e "$TB_NVIDIA_TOOLKIT_APT_LIST" || -e "$TB_NVIDIA_TOOLKIT_YUM_REPO" ]]; then keep=1; fi
 
   if has nvidia-ctk && nvidia-ctk --version &>/dev/null 2>&1; then
     log "NVIDIA Container Toolkit already installed."
@@ -480,7 +499,7 @@ _nvidia_container_toolkit_package() {
     if has apt-get; then
       local nvidia_gpg_tmp
       nvidia_gpg_tmp="$(mktemp)"
-      _nvidia_toolkit_key_fetch "$nvidia_gpg_tmp"
+      if ! _nvidia_toolkit_key_fetch "$nvidia_gpg_tmp"; then _nvidia_toolkit_missed download keep; return 0; fi
       tb_root gpg --batch --yes --dearmor -o "$TB_NVIDIA_TOOLKIT_KEYRING" "$nvidia_gpg_tmp"
       rm -f "$nvidia_gpg_tmp"
       # Written here, not fetched: `$(ARCH)` is apt's own variable.
@@ -488,15 +507,16 @@ _nvidia_container_toolkit_package() {
         | tb_root tee "$TB_NVIDIA_TOOLKIT_APT_LIST" >/dev/null
       # 0644 before apt reads them: _apt must read both.
       _nvidia_toolkit_repo_files_readable "$TB_NVIDIA_TOOLKIT_KEYRING" "$TB_NVIDIA_TOOLKIT_APT_LIST"
-      tb_root apt-get update -qq
-      $PM_INSTALL nvidia-container-toolkit
+      if ! { tb_root apt-get update -qq && $PM_INSTALL nvidia-container-toolkit; }; then
+        _nvidia_toolkit_missed install "$keep"; return 0
+      fi
 
     elif has dnf || has yum; then
       # The verified key is the repository's only gpgkey, from a file; repo_gpgcheck checks
       # the signed metadata, which carries every package's checksum (NVIDIA's own settings).
       local nvidia_key_tmp
       nvidia_key_tmp="$(mktemp)"
-      _nvidia_toolkit_key_fetch "$nvidia_key_tmp"
+      if ! _nvidia_toolkit_key_fetch "$nvidia_key_tmp"; then _nvidia_toolkit_missed download keep; return 0; fi
       tb_root mkdir -p "${TB_NVIDIA_TOOLKIT_YUM_KEY%/*}"
       tb_root cp "$nvidia_key_tmp" "$TB_NVIDIA_TOOLKIT_YUM_KEY"
       rm -f "$nvidia_key_tmp"
@@ -504,7 +524,9 @@ _nvidia_container_toolkit_package() {
         "$TB_NVIDIA_TOOLKIT_REPO" "$TB_NVIDIA_TOOLKIT_YUM_KEY" \
         | tb_root tee "$TB_NVIDIA_TOOLKIT_YUM_REPO" >/dev/null
       _nvidia_toolkit_repo_files_readable "$TB_NVIDIA_TOOLKIT_YUM_KEY" "$TB_NVIDIA_TOOLKIT_YUM_REPO"
-      has dnf && tb_root dnf install -y nvidia-container-toolkit || tb_root yum install -y nvidia-container-toolkit
+      if ! { has dnf && tb_root dnf install -y nvidia-container-toolkit || tb_root yum install -y nvidia-container-toolkit; }; then
+        _nvidia_toolkit_missed install "$keep"; return 0
+      fi
 
     elif has pacman; then
       if   has yay;  then yay  -S --noconfirm nvidia-container-toolkit

@@ -77,7 +77,7 @@ spec:
           #      escape pipeline at runtime; both failed in different
           #      ways (curlimages/curl strips python3 from the runtime
           #      layer, and shell-side JSON escaping a multi-line YAML
-          #      scalar is its own bug farm). Bugbot caught both.
+          #      scalar is its own bug farm).
           #   3. Non-2xx fails the Job, which fails the helm install with
           #      the response body visible in the install output.
           args:

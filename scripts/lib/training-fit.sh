@@ -215,7 +215,7 @@ _existing_training_resources() {
 #     fixture against client-runtime at scripts/.client-runtime-ref.
 #
 # Regenerate after an upstream contract change:
-#   scripts/gen-envelope-embed.sh
+#   tooling/gen-envelope-embed.sh
 _TB_ENVELOPE_CONTRACT_VERSION=10
 _TB_ENVELOPE_OVERHEAD_CPU_MILLI=650
 _TB_ENVELOPE_OVERHEAD_MEM_BYTES=2516582400
@@ -233,7 +233,7 @@ _TB_ENVELOPE_INGESTION_MEM_BYTES=268435456
 # Deployment/StatefulSet/DaemonSet container, the scheduler's max(sum(app),
 # max(init)) per pod, one-shot hook Jobs excluded -- summed from `helm template`
 # by scripts/tests/control-plane-footprint.sh and embedded here by
-# scripts/gen-footprint-embed.sh. The overhead constant above is what the
+# tooling/gen-footprint-embed.sh. The overhead constant above is what the
 # envelope SUBTRACTS for the platform; this is what the platform actually ASKS
 # the scheduler for, and since 2026-09 the two disagree (the footprint is larger).
 # _fit_training_envelope compares the envelope against allocatable minus THIS,
@@ -242,7 +242,7 @@ _TB_ENVELOPE_INGESTION_MEM_BYTES=268435456
 #
 # Embedded, not summed at install time, for the same reason as the block above:
 # the runtime installer guarantees neither jq nor python3, and the bootstrap is
-# signed. What keeps it honest is `scripts/gen-footprint-embed.sh --check` in
+# signed. What keeps it honest is `tooling/gen-footprint-embed.sh --check` in
 # `make drift` (the required Source-of-truth drift job): the value below must
 # equal a fresh render of the chart in the same tree, or CI reddens.
 _TB_CP_FOOTPRINT_MEM_BYTES=2248146944
@@ -763,7 +763,7 @@ print_environment_created() {
 # Everything above sizes the envelope against ALLOCATABLE and stops. Nothing then
 # asked whether the number written can be scheduled beside what else runs on the
 # node: the chart's own control plane (the embedded _TB_CP_FOOTPRINT_* constants,
-# generated from the render by scripts/gen-footprint-embed.sh) plus the
+# generated from the render by tooling/gen-footprint-embed.sh) plus the
 # distribution's system pods (~140 MiB / 200 m of coredns and metrics-server on
 # k3s). When this was written the chart requested 3136 MiB / 900 m -- MORE than
 # the 3 GiB reserve the envelope subtracts -- so `allocatable - 3 GiB` over-asked

@@ -875,6 +875,14 @@ tracebloc-resource-monitor-scc-{{ include "tracebloc.fullname" . }}
 {{- end }}
 
 {{/*
+  The admission policy and binding that hold jobs-manager to its own account
+  (jobs-manager-accounts-admission.yaml). Cluster-scoped, so it carries the release.
+*/}}
+{{- define "tracebloc.jobsManagerAccountsName" -}}
+{{ include "tracebloc.fullname" . }}-jobs-manager-accounts
+{{- end }}
+
+{{/*
   Name of the egress gate's Deployment, which took over the
   requests-proxy's workload. ONE definition: image-refresh reconciles it by name
   with `kubectl set image` and tracebloc.controlPlaneSeedDigest reads it back, so
@@ -2674,7 +2682,7 @@ true
       or from the release Secret when that does not exist yet (the first upgrade onto
       the split), as one WHOLE object exactly as secrets.yaml's `$dbSource` -- so a
       root key removed from `mysql-credentials` is not resurrected from the stale
-      copy the dual-write leaves in the release Secret. This
+      copy an older chart left in the release Secret. This
       render also resolves rotation on, so it lays the marker down -- backfilling it,
       after which every later render resolves via the rename-safe marker arm instead.
     - NEW / fresh datadir on a live cluster (no marker yet, no mysql-pvc, no baked

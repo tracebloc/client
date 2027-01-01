@@ -104,7 +104,7 @@ function Confirm-NvidiaDriver {
       return
     }
 
-    # Bounded (installer external-call timeout rule / Bugbot): a wedged driver must not hang the
+    # Bounded (installer external-call timeout rule): a wedged driver must not hang the
     # install -- and Find-Gpu now runs before the fast path, so an unbounded nvidia-smi would hang
     # every "nothing to do" re-run too.
     # -StdoutOnly on BOTH queries: the verdict reads every line

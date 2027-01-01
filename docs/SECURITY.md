@@ -47,7 +47,7 @@ The attacker's goals we care about:
 The following parts of the system are treated as trusted and are **not** in scope for these defenses:
 
 - The tracebloc backend (`*.tracebloc.io`) and its Azure infrastructure (Service Bus, App Insights, Application Runner).
-- The **jobs-manager** and **pods-monitor** containers (tracebloc/jobs-manager, tracebloc/pods-monitor).
+- The **jobs-manager** and **pods-monitor** containers (tracebloc/jobs-manager, tracebloc/pods-monitor). Trusted, and still held to their own account: a `ValidatingAdmissionPolicy` (`<release>-jobs-manager-accounts`) admits jobs-manager's pods and Jobs only as the namespace's `default` ServiceAccount, with one exception, the MySQL migration Job, which runs as auto-upgrade's account and is admitted in that exact shape. jobs-manager may also update a pod of its own account, which is how it annotates its own pod. The policy also refuses jobs-manager's writes of ServiceAccount token Secrets and Helm release records. An existing install with auto-upgrade gets it in two upgrades: the first gives auto-upgrade's account the right to manage the policy, the next one adds the policy. It is not installed with `clusterScope: false` and `autoUpgrade.enabled: false` together, nor on a cluster that does not serve the API. The policy does not limit which volumes or privileges a Job asks for; that is Pod Security's part (§4.7).
 - The **egress gate** (`egress-gate`), which carries training traffic to tracebloc and holds the client's login (§4.1).
 - The **resource-monitor** DaemonSet (tracebloc/resource-monitor).
 - The **auto-upgrade** CronJob (on by default). Its ServiceAccount has full control of the release namespace and can gain cluster-admin, because it may rewrite the ClusterRoles this chart owns, its own included. Trust it as you would a cluster admin, or set `autoUpgrade.enabled: false` and upgrade by hand.
@@ -161,6 +161,14 @@ The dedicated accounts are minted by jobs-manager at startup via runtime DDL (mi
 > - `cosign verify` accepts the digest under the exact keyless signer identity of the release train's publish-path inventory, with GitHub's OIDC issuer.
 >
 > Only when every check passes does `tooling/ingestor-auto-pin.sh` open the pin PR. It moves the pin, its `VERIFIED` note and its `pinnedImageLabels` entry, and it runs the PR's required checks like any other. A read the verifier cannot make is a failed check. A failed check keeps the watch red, names the check in the run, and opens nothing; a person then re-verifies by hand with the same script, which needs `crane`, `cosign`, `gh` and `jq` and no Docker. A newer verified release closes the watch's older pin PR. It never follows the float onto a new line: moving `channelTags.prod` to a new line, and the pin with it, is a person's change.
+>
+> **Third-party pins move the same way, with fewer checks.** When the tag of an image that another organisation publishes, or of `images.mysqlClient`, names a new build, `tooling/image-auto-pin.sh` checks it and opens one pin PR for that image. It checks, in order:
+>
+> - the new digest has every platform that the pinned one has;
+> - on linux/amd64 and linux/arm64, both builds start with the same entrypoint, command, user, working directory, ports and volumes;
+> - `cosign verify` accepts the new digest under the publisher's exact identity, for the two images with a known signer: `mysql-client` and Sigstore's `cosign`.
+>
+> These checks do not say what changed inside the build, so the person who reviews the PR decides that. While the PR is open the watch is green. A failed check, a pin PR that a person closed, or a moved tag on any other tracebloc image keeps it red: those tags are written once, so none should move.
 
 **Staged retirement:** **S1** mint `tb_meta` + `tb_ingest` (done) → **S2** switch jobs-manager, requests-proxy, and spawned ingestion Jobs off the hardcoded `edgeuser` constants onto the injected identities, and re-parent the `tb_credmgr` bootstrap → **S3** `REVOKE` `edgeuser` to nothing and `DROP USER`: jobs-manager does both at startup, once the root password is rotated and per-experiment credentials are on (§8.10). `edgeuser` must retain `CREATE USER` + `GRANT OPTION` until the bootstrap is re-parented, so the revoke is deliberately last.
 
@@ -950,6 +958,7 @@ Cross-reference for reviewers and contributors.
 - **2026-12-11** — §4.1.1: prod's one ingestor pin moves from the `0.12` line to the `0.13` line (`channelTags.prod` and `images.ingestor.prodDigestServiceDb`), so prod edges read a bare-stem `labels.csv` as text. The drift watch keeps moving the pin within the new line.
 - **2026-12-31** — §8.2: the rollback restores an earlier opt-out only. The rollout now records the fleet's own `allowExternalHttps` value first, because setting `true` on a fleet that was already at `false` opens a sealed edge.
 - **2026-12-31** — Corrected statements that did not match the chart: auto-upgrade can gain cluster-admin (§1.2, §3); the Pod Security labels need `namespace.create: true` (§4.7, §6.6, §8.5); which training pods still hold the client's token (§4.1, §8.2); jobs-manager's MySQL root password and the automatic `edgeuser` retirement (§4.1.1, §8.10); the §4.2 policy, now the default render; and the §6.2 manual check, which expected the opposite of the default policy.
+- **2027-01-01** — §1.2: jobs-manager's pods, Jobs and Secrets are held to its own account by an admission policy.
 
 ---
 

@@ -95,7 +95,7 @@
 {{- end }}
 
 {{- /* GATED ON hostPath ALONE, and the WORDING carries the condition rather
-   than the gate (Bugbot, Low). Gating on `fullnameOverride` being SET would
+   than the gate. Gating on `fullnameOverride` being SET would
    go quiet on the A->unset rename, which is the same hazard -- so the block
    states a STANDING PROPERTY of every hostPath release ("these PVs are named
    through the override and are not kept") instead of telling a first-time

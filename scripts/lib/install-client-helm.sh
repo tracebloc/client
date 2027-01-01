@@ -10,7 +10,7 @@
 declare -F _tb_trace_off >/dev/null 2>&1 || _tb_trace_off() { :; }
 declare -F _tb_trace_on >/dev/null 2>&1 || _tb_trace_on() { :; }
 
-# Stamped from scripts/spec/facts.env by scripts/check-facts.sh — do not hand-edit.
+# Stamped from scripts/spec/facts.env by tooling/check-facts.sh — do not hand-edit.
 # The Windows installer waits for the same APIService with the same TB_METRICS_WAIT_S
 # knob, so the two defaults are one fact, gated in CI.
 METRICS_WAIT_TIMEOUT=120

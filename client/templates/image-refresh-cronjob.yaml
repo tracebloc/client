@@ -1306,7 +1306,7 @@ spec:
       # SEQUENCE (jobs-manager, egress gate, resource-monitor).
       #
       # This was a hardcoded 1800 (30m), which with the default 10m rolloutTimeout is
-      # EXACTLY 3 x 10m — zero headroom (Bugbot). Blowing the deadline is not a benign
+      # EXACTLY 3 x 10m — zero headroom. Blowing the deadline is not a benign
       # timeout: the Job is killed mid-wait, so under `set -e` the post-success
       # annotate never runs, the digest record never advances, and the
       # `refresh-attempt` counter stays incremented. Three such ticks trip the

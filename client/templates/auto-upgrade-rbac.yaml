@@ -31,8 +31,8 @@ metadata:
 
     * a ClusterRole enumerating ONLY the cluster-scoped kinds this chart
       actually templates (Namespace, PersistentVolume, StorageClass,
-      PriorityClass, ClusterRole, ClusterRoleBinding, the runner grant's
-      ValidatingAdmissionPolicy and binding, and the OpenShift
+      PriorityClass, ClusterRole, ClusterRoleBinding, jobs-manager's two
+      ValidatingAdmissionPolicies and bindings, and the OpenShift
       SecurityContextConstraints). `escalate`/`bind` on the RBAC kinds are
       required: without them Kubernetes' privilege-escalation prevention would
       refuse to let this SA re-apply the chart's OTHER ClusterRoles/bindings
@@ -151,15 +151,15 @@ rules:
     resources: ["clusterroles", "clusterrolebindings"]
     resourceNames: [{{ include "tracebloc.chartClusterRbacNames" . }}]
     verbs: ["update", "patch", "escalate", "bind"{{ if $pinDeletes }}, "delete"{{ end }}]
-  # The runner grant's admission policy and binding (rbac.yaml). Unconditional,
-  # so the upgrade that turns the grant off can still delete them; every verb
-  # but `create`, which RBAC cannot pin, is pinned to their one name.
+  # jobs-manager's admission policies and bindings: the runner grant's (rbac.yaml)
+  # and its accounts' (jobs-manager-accounts-admission.yaml, which renders only once
+  # this rule names it). Unconditional, so an upgrade that drops one can delete it.
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
     verbs: ["create"]
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
-    resourceNames: [{{ include "tracebloc.rbacRunnerGrantName" . | quote }}]
+    resourceNames: [{{ include "tracebloc.rbacRunnerGrantName" . | quote }}, {{ include "tracebloc.jobsManagerAccountsName" . | quote }}]
     verbs: ["get", "update", "patch", "delete"]
   # resource-monitor-daemonset.yaml pre-flights metrics-server during
   # `helm upgrade`, and after the cluster-admin cutover this scoped SA is what

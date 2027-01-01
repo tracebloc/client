@@ -77,9 +77,8 @@ $CosignVersion = "v2.6.6"
 # Who may SIGN the manifest -- deliberately a DIFFERENT constant from where it is
 # DOWNLOADED ($repoRaw / $repoRel in Invoke-Bootstrap). Customers fetch from the
 # public mirror (tracebloc/client), but the release is built and cosign-signed in
-# the private source repo (tracebloc/client-dev, renamed from tracebloc/client on
-# 2026-09-17), and the keyless certificate's SAN names the repo that RAN the
-# release workflow: releases cut before the rename carry the old name, every
+# the private source repo (renamed from tracebloc/client on 2026-09-17), and the
+# keyless certificate's SAN names the repo that RAN the release workflow: releases cut before the rename carry the old name, every
 # release after it the new one. Trust exactly those two -- anything else is
 # rejected. A verifier pinned to the old name alone fails every post-rename
 # release; the CLI shipped that live.
@@ -480,6 +479,26 @@ function Get-OptionalWithTicks {
   return $ok
 }
 
+# The files of this run's folder that Windows runs or trusts, each held open from before its
+# hash is checked until the run ends. Windows lets nobody write, replace or remove a file
+# held this way, so what was checked is what runs, also in an elevated run, whose temp
+# folder the same user's other programs can write. Not the core's .sh files: WSL opens those.
+$script:HeldFiles = @{}
+function Lock-CheckedFile([string]$Path) {
+  if ($script:HeldFiles.ContainsKey($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+  $script:HeldFiles[$Path] = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+}
+function Unlock-CheckedFile([string[]]$Path = @($script:HeldFiles.Keys)) {
+  foreach ($p in $Path) { if ($script:HeldFiles[$p]) { $script:HeldFiles[$p].Dispose(); $script:HeldFiles.Remove($p) } }
+}
+# Is BIN, in this run's folder, the build WANT names? Held from before the hash; let go if not.
+function Test-PinnedCosign([string]$Bin, [string]$Want) {
+  Lock-CheckedFile $Bin
+  if ((Get-Sha256 $Bin) -eq $Want) { return $true }
+  Unlock-CheckedFile $Bin
+  return $false
+}
+
 # Resolve a usable cosign into a path. Prefer one already on PATH; else fetch the
 # pinned release binary for this OS/arch from the cosign GitHub release and verify
 # it against its published checksums before use (a cosign we can't vouch for is no
@@ -534,14 +553,18 @@ function Resolve-Cosign {
   # The website shim (tracebloc.io/i.ps1) has usually just fetched and digest-checked
   # this same pinned build to verify THIS script, into its own temp folder, which
   # is not on PATH. TRACEBLOC_COSIGN hands that path down so it is not downloaded a
-  # second time (~180 MB). It is used only when it IS the pinned
-  # build -- the same checksum a fresh download must match -- so any other file
-  # there costs one warning and the download below, never trust.
+  # second time (~180 MB). It is copied into this run's folder and
+  # hashed there, and used only when it IS the pinned build, so any other file costs
+  # one warning and the download below, never trust.
   $handed = $env:TRACEBLOC_COSIGN
   if ($handed) {
-    if ((Test-Path -LiteralPath $handed -PathType Leaf) -and ((Get-Sha256 $handed) -eq $want)) {
-      return $handed
-    }
+    try {
+      if (Test-Path -LiteralPath $handed -PathType Leaf) {
+        Copy-Item -LiteralPath $handed -Destination $bin -Force -ErrorAction Stop
+        if (Test-PinnedCosign $bin $want) { return $bin }
+      }
+    } catch { Log "cosign bootstrap: could not reuse $handed ($($_.Exception.Message))" }
+    Remove-Item -LiteralPath $bin -Force -ErrorAction SilentlyContinue
     Warn "TRACEBLOC_COSIGN ($handed) is not cosign $CosignVersion for Windows -- downloading it instead."
   }
 
@@ -552,7 +575,7 @@ function Resolve-Cosign {
   if ($cached -and (Test-Path -LiteralPath $cached -PathType Leaf)) {
     try {
       Copy-Item -LiteralPath $cached -Destination $bin -Force -ErrorAction Stop
-      if ((Get-Sha256 $bin) -eq $want) {
+      if (Test-PinnedCosign $bin $want) {
         Log "cosign $CosignVersion reused from $cached (checksum-verified)"
         return $bin
       }
@@ -573,7 +596,7 @@ function Resolve-Cosign {
     Log "cosign bootstrap: the cosign download failed after $([math]::Round($sw.Elapsed.TotalSeconds))s: $($script:FetchError)"
     return $null
   }
-  if ((Get-Sha256 $bin) -ne $want) {
+  if (-not (Test-PinnedCosign $bin $want)) {
     Log "cosign bootstrap: the download's sha256 is not the pinned build's"
     Err "Bootstrapped cosign failed its own checksum -- not using it."
     return $null
@@ -690,8 +713,8 @@ function Confirm-ManifestSignature {
     [bool]$AllowUnverified
   )
   # An explicit corporate CA can't be wired into cosign via env on Windows: cosign is
-  # Go, and Go on Windows reads the certificate store and IGNORES SSL_CERT_FILE
-  # (Bugbot). So there's nothing to export here — the CA must live in the Windows
+  # Go, and Go on Windows reads the certificate store and IGNORES SSL_CERT_FILE.
+  # So there's nothing to export here — the CA must live in the Windows
   # store (Cert:\LocalMachine\Root), or use the offline installer path.
   # We still validate the path so a typo fails fast with a clear message rather than
   # a later generic cosign authenticity error.
@@ -701,7 +724,7 @@ function Confirm-ManifestSignature {
       throw "A CA bundle is set (TRACEBLOC_CA_BUNDLE/CURL_CA_BUNDLE) but no such file exists at '$ca' - fix its path and re-run."
     }
     # Existence isn't enough: a present-but-unreadable file must fail here too (mirrors
-    # bash's -r and Resolve-CaBundle), not as a later generic cosign error (Bugbot).
+    # bash's -r and Resolve-CaBundle), not as a later generic cosign error.
     try { [System.IO.File]::OpenRead($ca).Dispose() }
     catch { throw "A CA bundle is set (TRACEBLOC_CA_BUNDLE/CURL_CA_BUNDLE) but '$ca' can't be read ($($_.Exception.Message)) - fix its permissions and re-run." }
   }
@@ -730,7 +753,7 @@ function Confirm-ManifestSignature {
       Warn "Proceeding on checksum-only integrity. Not for production."
       return
     }
-    # Deliberately suggests no second cosign (Bugbot). We already HAVE a cosign
+    # Deliberately suggests no second cosign. We already HAVE a cosign
     # here -- it will not start. Another copy of the same amd64 build, the only one
     # sigstore publishes, reproduces the failure exactly. A remedy that cannot clear
     # the error is worse than none: it costs the user a round trip and teaches them
@@ -743,8 +766,8 @@ function Confirm-ManifestSignature {
   # installer it starts (Install-HostCli), which reuses it after the same checksum
   # check instead of downloading another ~180 MB. The folder is
   # removed only after install-wsl.ps1 exits. A cosign from PATH is not handed
-  # down (the CLI installer finds that one itself); one the shim handed down is
-  # already there. Invoke-Bootstrap puts the session's own value back.
+  # down (the CLI installer finds that one itself); for one the shim handed down,
+  # this run's checked copy is. Invoke-Bootstrap puts the session's own value back.
   if ($cosign -eq (Join-Path $TmpDir "cosign.exe")) { $env:TRACEBLOC_COSIGN = $cosign }
 
   # The keyless signing identity: the release workflow's OIDC cert, from the ONE
@@ -819,6 +842,7 @@ function Confirm-ScriptIntegrity {
     if (-not $expected) {
       Stop-Setup -What $NotSignedLine -Reason "$rel isn't in the installer's signed checksum list -- refusing to run it."
     }
+    if ($f -like '*.ps1') { Lock-CheckedFile $local }
     $actual = Get-Sha256 -Path $local
     if ($actual -ne $expected) {
       Stop-Setup -What $NotSignedLine -Reason "Integrity check FAILED for $rel`n          expected: $expected`n          actual:   $actual`n        Someone may have tampered with the installer. Aborting before any privileged step runs."
@@ -1117,9 +1141,7 @@ function Invoke-Bootstrap {
   # per-tag and immutable, so they are the correct transport for the sub-script
   # content. Every fetched byte is still verified against the signed manifest
   # below, so serving from the release changes the transport, not the integrity
-  # guarantee. (Signing happens in CI after the tag is cut, so the manifest's
-  # authenticity material was always a release asset -- the same pattern the CLI
-  # uses for SHA256SUMS.)
+  # guarantee.
   #
   # $repoRaw is the source TREE, a dev/unverified-only transport. It reads from
   # $TRACEBLOC_SOURCE_REPO (default tracebloc/client, which has no scripts/ tree),
@@ -1190,6 +1212,7 @@ function Invoke-Bootstrap {
     }
 
     if ($manifest) {
+      Lock-CheckedFile $manifest   # read again after its signature is checked
       Confirm-ManifestSignature -Manifest $manifest -RepoRel $repoRel -TmpDir $tmpDir -AllowUnverified $allowUnverified
       # The distro path also runs the bash core inside WSL: the authenticated
       # manifest's own list of its scripts, fetched now and checked with the rest.
@@ -1227,6 +1250,7 @@ function Invoke-Bootstrap {
   } finally {
     # Before the hold, not after it: a window closed while Complete-Bootstrap waits for
     # a key ends this process without running a `finally` still waiting below it.
+    Unlock-CheckedFile
     Remove-InstallerTemp -Path $tmpDir | Out-Null
     $env:TRACEBLOC_COSIGN = $prevCosign   # $null removes it again
     $env:TRACEBLOC_HOST_LOG = $prevLog

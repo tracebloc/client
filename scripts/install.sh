@@ -517,7 +517,7 @@ esac
 # (verified against tracebloc/client on 2026-09-18) — so TRACEBLOC_BRANCH= against the
 # default here has nothing to fetch. A maintainer iterating on an unreleased ref
 # points this at a source whose raw tree is actually readable: a public fork, or
-# tracebloc/client-dev itself (private, so its raw URLs need a token curl won't
+# the source repo itself (private, so its raw URLs need a token curl won't
 # send — a public fork is the practical choice). Customer installs never use this.
 SOURCE_REPO="${TRACEBLOC_SOURCE_REPO:-tracebloc/client}"
 # Validate the owner/repo shape before it is interpolated into a URL (same care as
@@ -594,8 +594,8 @@ subscript_url() {
 # Who may SIGN the manifest — deliberately a DIFFERENT constant from where it is
 # DOWNLOADED (REPO_RAW / REPO_REL above). Customers fetch from the public mirror
 # (tracebloc/client), but the release is built and cosign-signed in the private
-# source repo (tracebloc/client-dev, renamed from tracebloc/client on 2026-09-17),
-# and the keyless certificate's SAN names the repo that RAN the release workflow:
+# source repo (renamed from tracebloc/client on 2026-09-17), and the keyless
+# certificate's SAN names the repo that RAN the release workflow:
 # every release cut before the rename carries the old name, every release after
 # it the new one. Trust exactly those two — anything else is rejected — so both
 # the last pre-rename stable and the first post-rename one verify. A verifier
@@ -807,7 +807,7 @@ _sha256_of() {
 # Wire an explicitly-provided corporate CA into cosign so a TLS-inspecting proxy that
 # re-signs HTTPS doesn't fail the signature check with an x509 error. cosign is
 # Go: it reads SSL_CERT_FILE on LINUX, but on macOS Go uses the system Keychain and
-# IGNORES SSL_CERT_FILE (Bugbot) — so on macOS the CA must live in the Keychain, or
+# IGNORES SSL_CERT_FILE — so on macOS the CA must live in the Keychain, or
 # use the offline installer path. curl ALREADY honors the user's own
 # CURL_CA_BUNDLE natively, and we must NOT re-export it from a corp-root-only
 # TRACEBLOC_CA_BUNDLE (CURL_CA_BUNDLE is replace-not-augment). Fail fast on a
@@ -822,10 +822,10 @@ _bootstrap_wire_ca() {
       exit 1
     fi
     # Don't clobber a fuller pre-set SSL_CERT_FILE (replace-not-augment): only set it
-    # when the user hasn't already (Bugbot). Effective for cosign on Linux (note above).
+    # when the user hasn't already. Effective for cosign on Linux (note above).
     # NOT on macOS: Go reads the Keychain there, so the export helps cosign not at all,
     # while OpenSSL curl honors SSL_CERT_FILE replace-not-augment — a corp-root-only
-    # bundle would shrink download trust for zero gain (Bugbot). The readability
+    # bundle would shrink download trust for zero gain. The readability
     # fail-fast above still runs on every platform.
     [[ "$(uname -s)" != "Darwin" && -z "${SSL_CERT_FILE:-}" ]] && export SSL_CERT_FILE="$ca"
     return 0

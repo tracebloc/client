@@ -10,7 +10,7 @@
 #      against the signed manifest (the sub-scripts plus manifest.sha256, laid
 #      out as under scripts/);
 #    - for e2e, a commit's own scripts/ directory, with a manifest.sha256
-#      generated from that commit by scripts/gen-manifest.sh (it is never
+#      generated from that commit by tooling/gen-manifest.sh (it is never
 #      committed).
 #  Either way, every file this script uses from the tree is checked again against
 #  the tree's manifest.sha256, and a tree that fails is refused by name. Nothing
@@ -112,7 +112,7 @@ function Confirm-CoreDir {
 # check-facts.sh (--write stamps them, --check holds them to facts.env). The sha256
 # and the length are the one layer an install fetches and Confirm-WslDistroImage
 # holds the file to; the digest is the manifest that lists that layer, the one cosign
-# signed; the version is that manifest's tag. scripts/wsl-rootfs-pin.sh bump moves
+# signed; the version is that manifest's tag. tooling/wsl-rootfs-pin.sh bump moves
 # them, through facts.env, never here by hand.
 $WSL_ROOTFS_IMAGE = "ghcr.io/tracebloc/wsl-distro"
 $WSL_ROOTFS_SHA256 = "0846a8bcb469c64c2821db614d4440508d6561b178371801c10d3b2ee3eb1f8d"
@@ -354,7 +354,7 @@ function Invoke-BoundedProcess {
   )
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $FileName
-  # Quote+escape each arg (Bugbot): the args are joined into a single command line, so a value with
+  # Quote+escape each arg: the args are joined into a single command line, so a value with
   # a space -- a registry username, a temp path under a profile like "C:\Users\First Last\..." --
   # would be split into two, and a value with a `"` would corrupt the parse. ConvertTo-Win32Arg
   # applies the exact CommandLineToArgvW rules so both survive as one token; callers pass raw args.
@@ -690,15 +690,26 @@ function Get-HostKubeconfigTarget {
 
 # PATH as the distro sees it (wslpath -u, run inside the distro), or a refusal by
 # name: the core reads every host path through this, never a path computed here.
-# The first call starts the distro, so each gets the start's budget.
+# The first call starts the distro, so each gets the start's budget. One that hangs is
+# asked once more: a first call has hung in a distro WSL listed as running, and the
+# next call into it came back. Why it hung is not known. 60 s is a bound, not a
+# measurement.
+$WslPathRetryTimeoutSec = 60
 function ConvertTo-DistroPath {
   param([string]$Path)
-  $r = Invoke-WslProbe -ArgumentList @('-d', $WslDistroName, '-u', 'root', '--exec', 'wslpath', '-u', (ConvertTo-WindowsArgument $Path)) -TimeoutSec $WslDistroStartTimeoutSec
+  $ask = @('-d', $WslDistroName, '-u', 'root', '--exec', 'wslpath', '-u', (ConvertTo-WindowsArgument $Path))
+  $r = Invoke-WslProbe -ArgumentList $ask -TimeoutSec $WslDistroStartTimeoutSec
   if ($r.TimedOut) {
-    # The log only: which state the distro was in tells a stopped, missing or stuck one apart.
+    # The state in WSL's own words, which it translates: it tells a stopped, missing or stuck distro apart.
     $l = Invoke-WslProbe -ArgumentList @('-l', '-v')
-    Log "wsl -l -v after the wslpath timeout (exit $($l.ExitCode), timed out $($l.TimedOut)): $($l.Output -replace "`0", '')"
-    throw "The tracebloc WSL distro did not start within $WslDistroStartTimeoutSec seconds, so the core cannot be started. Run this installer again; if it keeps failing, share this output with tracebloc support."
+    Log "wsl -l -v after the wslpath timeout (exit $($l.ExitCode), timed out $($l.TimedOut)): $($l.Output)"
+    $state = "$(@($l.Output -split "`r?`n" | Where-Object { $_ -match "^[\s*]*$WslDistroName\s" })[0])" -replace '[\s*]+', ' '
+    Info "The tracebloc WSL distro did not answer within $WslDistroStartTimeoutSec seconds: asking it once more."
+    $r = Invoke-WslProbe -ArgumentList $ask -TimeoutSec $WslPathRetryTimeoutSec
+    if ($r.TimedOut) {
+      if (-not $state.Trim()) { $state = 'nothing about it' }
+      throw "The tracebloc WSL distro did not answer within $WslDistroStartTimeoutSec seconds, or within $WslPathRetryTimeoutSec more when asked again, so the core cannot be started (wsl -l -v says: $($state.Trim())). Run this installer again; if it keeps failing, share this output with tracebloc support."
+    }
   }
   $out = ''
   if ($r.Output) { $out = @($r.Output -split "`r?`n" | Where-Object { $_ })[0] }

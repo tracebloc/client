@@ -75,7 +75,7 @@
 */ -}}
 {{- $training := default dict (default dict .Values.images).training }}
 {{- if and $training.parents (not $training.digests) }}
-{{- fail "images.training.parents is DERIVED from the pinned digests by scripts/resolve-training-digests.sh and cannot be set while images.training.digests is empty -- there is nothing it could have been read from. Unset it, or populate the digest map with the resolver, which writes both together." }}
+{{- fail "images.training.parents is DERIVED from the pinned digests by resolve-training-digests.sh and cannot be set while images.training.digests is empty -- there is nothing it could have been read from. Unset it, or populate the digest map with the resolver, which writes both together." }}
 {{- end }}
 {{- $parent := default dict (default dict $training.parents).gpu }}
 {{- if include "tracebloc.trainingParentPin" . }}

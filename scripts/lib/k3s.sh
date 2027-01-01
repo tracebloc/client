@@ -238,7 +238,7 @@ _native_k3s_image_ref() {
 # version only.
 _native_k3s_check_version() {
   [[ -n "${TB_K3S_PIN_K8S_VERSION:-}" ]] \
-    || error "native k3s: no pinned k3s version is stamped in settings.sh (TB_K3S_PIN_K8S_VERSION) -- run scripts/check-facts.sh --write."
+    || error "native k3s: no pinned k3s version is stamped in settings.sh (TB_K3S_PIN_K8S_VERSION) -- run tooling/check-facts.sh --write."
   [[ "${K8S_VERSION:-}" == "$TB_K3S_PIN_K8S_VERSION" ]] && return 0
   error "K8S_VERSION=${K8S_VERSION:-<empty>} cannot be installed as native k3s: this installer pins the k3s binary by digest, and the only version it has a digest for is ${TB_K3S_PIN_K8S_VERSION}. Unset K8S_VERSION to install ${TB_K3S_PIN_K8S_VERSION}."
 }
@@ -303,7 +303,7 @@ _native_k3s_fetch_binary() {
   local arch="$1" dest="$2" asset want url tmpdir
   asset="$(_native_k3s_binary_asset "$arch")" || error "native k3s: cannot install k3s on architecture '${arch}' (amd64 or arm64)."
   want="$(_native_k3s_binary_sha256 "$arch")"
-  [[ -n "$want" ]] || error "native k3s: no pinned digest for the ${arch} k3s binary is stamped in settings.sh -- run scripts/check-facts.sh --write."
+  [[ -n "$want" ]] || error "native k3s: no pinned digest for the ${arch} k3s binary is stamped in settings.sh -- run tooling/check-facts.sh --write."
   url="$(_native_k3s_release_url "$asset")" || error "native k3s: cannot derive the k3s release from K8S_VERSION=${K8S_VERSION:-<empty>}."
   tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/tracebloc-k3s-bin-XXXXXX")" || error "native k3s: could not create a temporary directory for the k3s download."
   # --print downloads nothing: it lists the install, which the run makes only after
@@ -346,7 +346,7 @@ _native_k3s_vendored_install_script() {
 # script: it rewrites k3s.service.env, native k3s's proxy home.
 _native_k3s_stage_install_script() {
   local dest="$1" want="${TB_K3S_INSTALL_SH_SHA256:-}" src
-  [[ -n "$want" ]] || error "native k3s: no pinned digest for k3s's install.sh is stamped in settings.sh -- run scripts/check-facts.sh --write."
+  [[ -n "$want" ]] || error "native k3s: no pinned digest for k3s's install.sh is stamped in settings.sh -- run tooling/check-facts.sh --write."
   # --print copies nothing; the run verifies the script before running it.
   if tb_root_planning; then return 0; fi
   src="$(_native_k3s_vendored_install_script)" && [[ -r "$src" ]] \

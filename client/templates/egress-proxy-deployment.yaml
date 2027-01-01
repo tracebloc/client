@@ -50,8 +50,8 @@ spec:
           # per-image egressProxy.image.registry; else docker.io. The outer
           # `| default` is required because the chart-default global.imageRegistry
           # is "" and `dig` treats a present-but-empty value as found — without it,
-          # an empty global would silently drop an explicit per-image registry
-          # (Bugbot). dig's own default is "" so the fall-through applies to both an
+          # an empty global would silently drop an explicit per-image registry.
+          # dig's own default is "" so the fall-through applies to both an
           # empty and an absent global.
           image: {{ include "tracebloc.thirdPartyImage" (dict "site" "egressProxy.image" "root" $) | quote }}
           imagePullPolicy: IfNotPresent

@@ -276,6 +276,12 @@ helm upgrade tracebloc ./client-<version>.tgz -n tracebloc -f my-values.yaml
 helm rollback tracebloc -n tracebloc
 ```
 
+**The oldest version you can roll back to is 1.18.80**, with `helm rollback` or with
+`helm upgrade --version`. Charts before 1.9.205 look for the MySQL passwords in
+`<release>-secrets`, where this version no longer writes them, so a downgrade that far
+can generate new passwords that the kept database refuses. `helm history tracebloc -n
+tracebloc` shows the chart version of each revision.
+
 > **If an upgrade on a running fleet aborts** with `conflict … with "kubectl-patch" … resources.limits.cpu` (or any `conflict occurred while applying`), Helm 4's server-side apply is refusing to take a field a non-Helm manager owns. It is **not** a clean no-op — Helm stops at the first conflict and leaves whatever it already applied in place, so check what landed. Recover with `--server-side=true --force-conflicts` — and mind the post-rollback trap where `--force-conflicts` alone is rejected. Full explanation and the diagnostic in [MIGRATIONS.md § server-side apply conflict](MIGRATIONS.md#helm-upgrade-aborts-with-a-server-side-apply-conflict).
 
 ### Upgrading by hand needs cluster scope, not just namespace admin

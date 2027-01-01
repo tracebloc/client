@@ -8,7 +8,7 @@
 # upstream file byte for byte, and the sha256 above is of them alone. k3s-firewall.bats
 # parses the iptables filters of the upstream uninstall and restart paths from it,
 # and checks this header against K8S_VERSION in scripts/spec/facts.env.
-# scripts/bump-k3s-pin.sh rewrites it when K8S_VERSION moves; never edit it by hand.
+# tooling/bump-k3s-pin.sh rewrites it when K8S_VERSION moves; never edit it by hand.
 # END PROVENANCE
 set -e
 set -o noglob

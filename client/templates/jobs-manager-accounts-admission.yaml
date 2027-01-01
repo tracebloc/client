@@ -1,0 +1,132 @@
+{{- /*
+  jobs-manager may create Secrets, Jobs and, with the stop signal, patch pods in
+  the release namespace, where other accounts live too. RBAC cannot say which
+  account a Job or a token Secret names, so this policy does: jobs-manager's own
+  writes may name no account but `default`, and may not write a Helm release
+  record, which auto-upgrade takes its values from. Anyone else's writes are not
+  matched.
+
+  It may update a pod of its own account: it annotates its own pod with the
+  storage footprint (client-runtime, environment_footprint.start_reporter).
+
+  One Job does run as auto-upgrade's account: the MySQL migration Job
+  (client-runtime, mysql_migration_job.migration_job_body). It is admitted in
+  that shape alone; a new env name there must start with TRACEBLOC_.
+
+  Where it renders:
+    * not where the cluster does not serve the kind;
+    * not on clusterScope: false with auto-upgrade off, where whoever installs
+      may hold no cluster-wide rights;
+    * on an install auto-upgrade already runs, only once its ClusterRole names
+      this policy. Helm reads an object before it creates it, so rendering it in
+      the release that adds the name would fail every such upgrade. The next
+      upgrade renders it. An empty lookup is a fresh install or an offline render.
+*/}}
+{{- $name := include "tracebloc.jobsManagerAccountsName" . }}
+{{- $upgrader := "" }}
+{{- $ready := ne .Values.clusterScope false }}
+{{- if (.Values.autoUpgrade | default dict).enabled }}
+{{-   $upgrader = include "tracebloc.autoUpgradeName" . }}
+{{-   $ready = true }}
+{{-   with lookup "rbac.authorization.k8s.io/v1" "ClusterRole" "" $upgrader }}
+{{-     $ready = false }}
+{{-     range .rules }}
+{{-       if and (has "validatingadmissionpolicies" (.resources | default list)) (has $name (.resourceNames | default list)) }}
+{{-         $ready = true }}
+{{-       end }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+{{- if and $ready (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "tracebloc.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets", "pods"]
+      - apiGroups: ["batch"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs"]
+  matchConditions:
+    - name: jobs-manager
+      expression: >-
+        request.userInfo.username == {{ printf "system:serviceaccount:%s:%s" .Release.Namespace (include "tracebloc.serviceAccountName" .) | squote }}
+  variables:
+    - name: podSpec
+      expression: "request.resource.resource == 'jobs' ? object.spec.template.spec : object.spec"
+    # The API server fills this from the deprecated `serviceAccount` too.
+    - name: account
+      expression: "has(variables.podSpec.serviceAccountName) ? variables.podSpec.serviceAccountName : ''"
+    {{- if $upgrader }}
+    {{- $image := include "tracebloc.controlPlaneImage" (dict "image" "jobsManager" "root" $) }}
+    {{- $repository := regexReplaceAll ":[^:/]*$" (first (splitList "@" $image)) "" }}
+    # The migration Job: its two images and commands, no other way to run code
+    # (args, probes, hooks, envFrom, an env name python or helm reads), and
+    # only empty volumes.
+    - name: migrationJob
+      expression: >-
+        request.resource.resource == 'jobs' &&
+        variables.account == {{ $upgrader | squote }} &&
+        has(variables.podSpec.initContainers) && size(variables.podSpec.initContainers) == 1 &&
+        size(variables.podSpec.containers) == 1 &&
+        (variables.podSpec.initContainers + variables.podSpec.containers).all(c,
+        !has(c.args) && !has(c.envFrom) && !has(c.lifecycle) &&
+        !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe)) &&
+        variables.podSpec.initContainers.all(c,
+        c.image == {{ include "tracebloc.thirdPartyImage" (dict "site" "autoUpgrade.image" "root" $) | squote }} &&
+        has(c.command) && c.command == ['cp', '/usr/bin/helm', '/opt/helm/helm'] && !has(c.env)) &&
+        variables.podSpec.containers.all(c,
+        (c.image.startsWith({{ printf "%s@" $repository | squote }}) || c.image.startsWith({{ printf "%s:" $repository | squote }})) &&
+        has(c.command) && (c.command == ['python', '/app/mysql_migration_run.py'] ||
+        c.command == ['python', '/app/mysql_migration_run.py', 'reclaim']) &&
+        has(c.env) && c.env.all(e, e.name == 'TRACEBLOC_HELM_BIN' ?
+        has(e.value) && e.value == '/opt/helm/helm' :
+        e.name.startsWith('TRACEBLOC_') || e.name in ['DB_BOOTSTRAP_PASSWORD', 'DB_BOOTSTRAP_USER', 'HOME', 'MYSQL_HOST',
+        'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'])) &&
+        (!has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, has(v.emptyDir)))
+    {{- end }}
+  validations:
+    - expression: >-
+        request.resource.resource != 'secrets' ||
+        !has(object.type) || object.type != 'kubernetes.io/service-account-token'
+      reason: Forbidden
+      message: "jobs-manager may not write a Secret of type kubernetes.io/service-account-token"
+    - expression: >-
+        request.resource.resource != 'secrets' ||
+        (!object.metadata.name.startsWith('sh.helm.release.') &&
+        !(has(object.metadata.labels) && 'owner' in object.metadata.labels &&
+        object.metadata.labels['owner'] == 'helm'))
+      reason: Forbidden
+      message: "jobs-manager may not write a Helm release record"
+    - expression: >-
+        request.resource.resource == 'secrets' ||
+        variables.account in ['', 'default'] ||
+        (request.resource.resource == 'pods' && request.operation == 'UPDATE' &&
+        variables.account == {{ include "tracebloc.serviceAccountName" . | squote }}){{ if $upgrader }} || variables.migrationJob{{ end }}
+      reason: Forbidden
+      message: "jobs-manager may write only pods and Jobs that run as the default ServiceAccount{{ if $upgrader }}, and the MySQL migration Job{{ end }}"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "tracebloc.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}

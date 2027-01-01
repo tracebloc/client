@@ -4,8 +4,8 @@ metadata:
   # Holds the customer's ingest.yaml and the pre-rendered JSON body that
   # the post-install hook POSTs. Both keys are populated at helm-template
   # time; the runtime hook never has to construct JSON itself, which
-  # eliminates an entire class of shell-escaping bugs (bugbot caught the
-  # original python3-based encoder).
+  # eliminates an entire class of shell-escaping bugs (the
+  # original python3-based encoder had them).
   #
   # Lifecycle: created by `helm install`, replaced by each `helm upgrade`,
   # and NOT removed by `helm uninstall`: it is a hook resource, which Helm
@@ -29,8 +29,7 @@ data:
   # Verbatim ingest.yaml body (useful for `kubectl get cm <name> -o yaml`
   # debugging). The left-trim action delimiter (dash inside the action
   # braces) eats the whitespace before the action so we don't render a
-  # leading blank line into the block scalar — bugbot caught this on
-  # the first pass; without the trim, the customer's YAML got a leading
+  # leading blank line into the block scalar: without the trim, the customer's YAML got a leading
   # "\n" prefix that block-scalar parsers tolerate but is still wrong.
   ingest.yaml: |-
     {{- required "ingestConfig must be set (use --set-file ingestConfig=path/to/ingest.yaml)" .Values.ingestConfig | nindent 4 }}

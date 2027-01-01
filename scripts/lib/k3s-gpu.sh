@@ -240,11 +240,11 @@ _native_k3s_gpu_wsl_prepare() {
 }
 
 # _native_k3s_gpu_prepare -- step b's NVIDIA half on native k3s: the toolkit package
-# (gpu-nvidia.sh's package half), its version floor, and a CDI spec. It
-# touches no Docker and no host containerd, and leaves TRACEBLOC_GPU_WIRED at 0: step c's
-# gate sets it. TB_K3S_GPU_PREPARED=1 tells that gate the toolkit and a spec are here.
-# In tracebloc's WSL distro the image's toolkit and spec, checked
-# (_native_k3s_gpu_wsl_prepare).
+# (gpu-nvidia.sh's package half; one that did not come is CPU mode, said by name), its
+# version floor, and a CDI spec. It touches no Docker and no host containerd, and leaves
+# TRACEBLOC_GPU_WIRED at 0: step c's gate sets it. TB_K3S_GPU_PREPARED=1 tells that gate
+# the toolkit and a spec are here. In tracebloc's WSL distro the image's toolkit and
+# spec, checked (_native_k3s_gpu_wsl_prepare).
 _native_k3s_gpu_prepare() {
   TB_K3S_GPU_PREPARED=""
   if declare -F tb_in_wsl_distro >/dev/null 2>&1 && tb_in_wsl_distro; then
@@ -253,6 +253,7 @@ _native_k3s_gpu_prepare() {
     return 0
   fi
   _nvidia_container_toolkit_package
+  if [[ -n "${TB_NVIDIA_TOOLKIT_MISSED:-}" ]]; then _native_k3s_gpu_cpu "$TB_NVIDIA_TOOLKIT_MISSED" blind; return 0; fi
   _native_k3s_gpu_toolkit_floor
   _native_k3s_gpu_cdi_spec || return 0
   TB_K3S_GPU_PREPARED=1
