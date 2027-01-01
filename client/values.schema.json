@@ -189,7 +189,7 @@
         "REPORT_USAGE": {
           "type": "string",
           "pattern": "^\\s*([01]|[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]|[Yy][Ee][Ss]|[Nn][Oo])?\\s*$",
-          "description": "Usage metering switch, default off: pods-monitor's pod watcher cuts a usage record per container attempt (running time, CPU core-seconds used, hardware) and sends it through the egress gate. Truthy 1|true|yes (case-insensitive, whitespace-stripped). On a clusterScope install it also grants jobs-manager's ServiceAccount `get` on nodes/proxy, to read container CPU time from the kubelet stats summary. Rendered on pods-monitor only, as TRACEBLOC_REPORT_USAGE. Closed vocabulary, same reason as TRACEBLOC_DDP."
+          "description": "Usage metering switch, default on: training time is billed from the usage record pods-monitor's pod watcher cuts per container attempt (running time, hardware) and sends through the egress gate. Truthy 1|true|yes (case-insensitive, whitespace-stripped); 0 turns it off. Rendered on pods-monitor only, as TRACEBLOC_REPORT_USAGE. Closed vocabulary, same reason as TRACEBLOC_DDP."
         },
         "TRACEBLOC_REPORT_USAGE": {
           "type": "string",

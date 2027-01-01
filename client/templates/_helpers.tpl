@@ -3683,7 +3683,7 @@ only: the variables are new, so they have no legacy spelling.
 tracebloc.reportUsage -- "true" when the pod watcher is switched on to cut usage
 records: env.TRACEBLOC_REPORT_USAGE, else env.REPORT_USAGE, read as the passthrough
 renders it (a non-empty canonical wins) and as the runtime reads it (1|true|yes,
-case-insensitive, whitespace-stripped). Unset, empty or anything else is off.
+case-insensitive, whitespace-stripped). On in values.yaml; empty or anything else is off.
 */}}
 {{- define "tracebloc.reportUsage" -}}
 {{- $env := default dict .Values.env -}}

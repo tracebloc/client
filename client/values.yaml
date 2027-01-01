@@ -22,7 +22,7 @@ global:
   imageRegistry: ""
 
 # -- Environment variables passed to containers
-env: {
+env:
   # Optional proxy settings
   # HTTP_PROXY_HOST: ""
   # HTTP_PROXY_PORT: ""
@@ -221,20 +221,17 @@ env: {
   # same way.
   # EMIT_TOPOLOGY: "0"
   # EMIT_OOM_RESCUE: "0"
-  # -- Usage metering, OFF by default. Set, pods-monitor's pod watcher cuts a
-  #    usage record per container attempt (running time, CPU core-seconds used,
-  #    hardware) and sends it through the egress gate; nothing reads it to
-  #    charge, pause or refuse a run. Truthy 1, true, yes (case-insensitive,
-  #    whitespace-stripped). Rendered on pods-monitor only, as
-  #    TRACEBLOC_REPORT_USAGE; `env.TRACEBLOC_REPORT_USAGE` works too.
+  # -- Usage metering, ON by default: training time is billed from it.
+  #    pods-monitor's pod watcher cuts a usage record per container attempt
+  #    (running time, hardware) and sends it through the egress gate. Truthy 1,
+  #    true, yes (case-insensitive, whitespace-stripped); "0" turns it off.
+  #    Rendered on pods-monitor only, as TRACEBLOC_REPORT_USAGE;
+  #    `env.TRACEBLOC_REPORT_USAGE` works too and wins.
   #    The egress gate carries the records while it is on (TRACEBLOC_EGRESS_GATE_USAGE_RECORDS).
-  #    On clusterScope: true it also grants the release ServiceAccount `get` on
-  #    nodes/proxy, to read each container's CPU time from the kubelet stats
-  #    summary. That verb reaches every kubelet API path on every node (pod
-  #    specs, container and node logs, metrics, config; on some clusters exec
-  #    over a WebSocket GET). On clusterScope: false it cannot be granted and
-  #    the record's CPU figure is null.
-  # REPORT_USAGE: "0"
+  #    The record's CPU figure is null: nothing is charged by it, and reading it
+  #    needs `get` on nodes/proxy, which reaches every kubelet API path on every
+  #    node. The chart grants no such thing.
+  REPORT_USAGE: "1"
   # -- Per-run LEASE for multi-GPU runs.
   #    jobs-manager applies it as the pod-level activeDeadlineSeconds ONLY
   #    when the resolved nvidia.com/gpu limit is above 1, min()'d with the fleet
@@ -286,7 +283,6 @@ env: {
   #    smaller volume exactly as before the fix.
   # LOG_MAX_TOTAL_BYTES: "536870912"   # 512 MiB per writer (the runtime default)
   # LOG_BACKUP_COUNT: "5"
-}
 
 # -- GPU device plugin
 # Renders a vendor GPU device-plugin DaemonSet as a Helm-managed resource, so it

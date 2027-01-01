@@ -503,10 +503,10 @@ _client_helm_runtime_values() {
   proxy_env_yaml="$(_chart_proxy_env_yaml)"
   [[ -z "$proxy_env_yaml" ]] || log "Corporate proxy detected on host — propagating to client workloads via chart values."
   _tb_trace_on
-  # Usage records (tb_report_usage; validate_config refused any other value). On the
-  # clusterScope install written below, the chart also grants `get` on nodes/proxy.
+  # Usage records (tb_report_usage; validate_config refused any other value): on in the
+  # chart by default, so only an explicit choice is written.
   local _tb_usage; _tb_usage="$(tb_report_usage)" || error "TRACEBLOC_REPORT_USAGE must be 1, true or yes, or 0, false or no (got '$report_usage')"
-  [[ -z "$_tb_usage" ]] || { report_usage_yaml=$'\n  TRACEBLOC_REPORT_USAGE: "1"'; log "Usage records on (TRACEBLOC_REPORT_USAGE): each training container's running time and CPU use is reported."; }
+  [[ -z "$_tb_usage" ]] || report_usage_yaml=$'\n  TRACEBLOC_REPORT_USAGE: "'"$_tb_usage"'"'
 
   # Private registry mirror: re-home every image onto TRACEBLOC_IMAGE_REGISTRY
   # for restricted-network / air-gapped installs. Empty when unset (values unchanged).

@@ -609,7 +609,8 @@ _tb_data_dir_said() {
 }
 
 # tb_report_usage — report_usage read as the chart's tracebloc.reportUsage reads it:
-# any case, ends trimmed. Prints 1 for 1|true|yes, nothing for unset or 0|false|no;
+# any case, ends trimmed. Prints 1 for 1|true|yes, 0 for 0|false|no, nothing for unset
+# (the chart's default, on);
 # returns 1 for any other value, which the chart's schema refuses.
 tb_report_usage() {
   local v
@@ -617,7 +618,8 @@ tb_report_usage() {
   v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
   case "$v" in
     1|true|yes) printf '1' ;;
-    ''|0|false|no) ;;
+    0|false|no) printf '0' ;;
+    '') ;;
     *) return 1 ;;
   esac
 }
