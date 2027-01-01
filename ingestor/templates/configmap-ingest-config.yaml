@@ -7,7 +7,10 @@ metadata:
   # eliminates an entire class of shell-escaping bugs (bugbot caught the
   # original python3-based encoder).
   #
-  # Lifecycle: created by `helm install`, removed by `helm uninstall`.
+  # Lifecycle: created by `helm install`, replaced by each `helm upgrade`,
+  # and NOT removed by `helm uninstall`: it is a hook resource, which Helm
+  # leaves behind. It holds the idempotency key an upgrade reuses; an
+  # install ignores a leftover one (ingestor.idempotencyKey).
   # The resulting ingestor Job (created by jobs-manager) does NOT depend
   # on this ConfigMap — jobs-manager creates its own per-Job-named
   # ConfigMap before spawning the Job — so deleting this one mid-run

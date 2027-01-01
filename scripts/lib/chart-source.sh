@@ -51,15 +51,31 @@ _tb_untraced__chart_proxy_env_yaml() {
     [[ "$creds" == *:* ]] && pass="${creds#*:}"
   fi
 
-  printf '\n  HTTP_PROXY_HOST: "%s"' "$host"
-  [[ -n "$port" ]] && printf '\n  HTTP_PROXY_PORT: "%s"' "$port"
-  [[ -n "$user" ]] && printf '\n  HTTP_PROXY_USERNAME: "%s"' "$user"
-  [[ -n "$pass" ]] && printf '\n  HTTP_PROXY_PASSWORD: "%s"' "$pass"
+  printf "\n  HTTP_PROXY_HOST: '%s'" "$(_yaml_sq_escape "$host")"
+  if [[ -n "$port" ]]; then printf "\n  HTTP_PROXY_PORT: '%s'" "$(_yaml_sq_escape "$port")"; fi
+  if [[ -n "$user" ]]; then printf "\n  HTTP_PROXY_USERNAME: '%s'" "$(_yaml_sq_escape "$(_proxy_login_encode "$user")")"; fi
+  if [[ -n "$pass" ]]; then printf "\n  HTTP_PROXY_PASSWORD: '%s'" "$(_yaml_sq_escape "$(_proxy_login_encode "$pass")")"; fi
   # Pass the host's NO_PROXY through; tracebloc.proxyEnv unions it with the
   # cluster-internal bypass list (mirrors cluster.sh's node-side _augment_no_proxy).
   local hostnp="${NO_PROXY:-${no_proxy:-}}"
-  [[ -n "$hostnp" ]] && printf '\n  NO_PROXY: "%s"' "$hostnp"
+  if [[ -n "$hostnp" ]]; then printf "\n  NO_PROXY: '%s'" "$(_yaml_sq_escape "$hostnp")"; fi
   return 0
+}
+
+# _proxy_login_encode PART -- percent-encodes, byte by byte, what URL userinfo does not
+# allow. A '%' is left alone: an encoded login is never encoded twice.
+_proxy_login_encode() {
+  local LC_ALL=C
+  local safe="-._~%:!\$&'()*+,;=" v="$1" out="" c i code
+  for ((i = 0; i < ${#v}; i++)); do
+    c="${v:i:1}"
+    if [[ "$c" != [a-zA-Z0-9] && "$safe" != *"$c"* ]]; then
+      code="$(printf '%d' "'$c")"
+      c="$(printf '%%%02X' "$((code & 255))")"
+    fi
+    out="$out$c"
+  done
+  printf '%s' "$out"
 }
 
 # _image_mirror_yaml — emit the top-level chart values that point every image the
@@ -83,9 +99,10 @@ _tb_untraced__image_mirror_yaml() {
   [[ -z "$mirror" && -z "$reg_user" && -z "$reg_pass" ]] && return 0
 
   # global.imageRegistry is a BARE host (mirror.corp.example[:port]) — it becomes the
-  # prefix of every image reference, so strip a pasted scheme to keep <host>/repo
-  # well-formed.
+  # prefix of every image reference, so strip a pasted scheme and trailing slashes to
+  # keep <host>/repo well-formed (`<host>//repo` is InvalidImageName).
   local mirror_host="${mirror#*://}"
+  while [[ "$mirror_host" == */ ]]; do mirror_host="${mirror_host%/}"; done
 
   if [[ -n "$mirror_host" ]]; then
     printf '\nglobal:\n  imageRegistry: '\''%s'\''\n' "$(_yaml_sq_escape "$mirror_host")"

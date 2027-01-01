@@ -33,7 +33,8 @@ umask 077
 # Every timeout, wait and bound below can be set as
 # TRACEBLOC_<name> -- the TB_ prefix REPLACED (TB_PULL_TIMEOUT ->
 # TRACEBLOC_PULL_TIMEOUT), an unprefixed name prefixed (SIGN_IN_ATTEMPTS ->
-# TRACEBLOC_SIGN_IN_ATTEMPTS). The old spelling still works (remove_by 2026-12-31).
+# TRACEBLOC_SIGN_IN_ATTEMPTS). The old spelling still works, with a warning
+# (tb_warn_old_settings); a later release removes it.
 # A non-empty canonical is copied, ONCE and here at the top of the core, into
 # the legacy-named variable every reader across scripts/lib reads inline
 # (`${TB_PULL_TIMEOUT:-600}`), so those dozens of reads, their defaults and
@@ -68,6 +69,23 @@ tb_resolve_tuning_aliases() {
     if [[ -n "${!_canon:-}" ]]; then printf -v "$_legacy" '%s' "${!_canon}"; fi
   done
 }
+# The old names other libs resolve in place: preflight.sh's thresholds, telemetry.sh's bound.
+tb_old_names_in_place="PF_MIN_DISK_GB PF_WARN_DISK_GB PF_MIN_MEM_GB PF_WARN_MEM_GB PF_REC_MEM_GB PF_OS_RESERVE_GB PF_VM_MEM_GRACE_MIB PF_MIN_CPU PF_REC_CPU TB_TELEMETRY_SPOOL_MAX"
+# tb_note_old_settings -- put in tb_old_settings each old name the environment sets and
+# whose TRACEBLOC_ name it does not. Runs before the copy below and before any lib gives
+# a variable its default: after either, the installer's own value looks like the user's.
+tb_note_old_settings() {
+  local _old _canon _exported
+  _exported=$'\n'"$(compgen -e)"$'\n'
+  tb_old_settings=""
+  for _old in "${tb_tuning_aliases[@]}" $tb_old_names_in_place; do  # set-u-safe: a literal list, declared above
+    if [[ -n "${!_old:-}" && "$_exported" == *$'\n'"$_old"$'\n'* ]]; then
+      _canon="$(tb_canonical_name "$_old")"
+      if [[ -z "${!_canon:-}" ]]; then tb_old_settings="${tb_old_settings} ${_old}"; fi
+    fi
+  done
+}
+tb_note_old_settings
 tb_resolve_tuning_aliases
 
 # tb_client_env — TRACEBLOC_ENV reduced to the canonical stg|prod.
@@ -504,6 +522,18 @@ tb_warn_unknown_settings() {
   done < <(compgen -e | grep -E '^TRACEBLOC_[A-Za-z0-9_]*$' | LC_ALL=C sort)
 }
 
+# tb_warn_old_settings -- one warning for each old name tb_note_old_settings found, with
+# the name to set instead and never the value. On Windows the core runs twice, so the
+# second run (client) leaves it to the first.
+tb_warn_old_settings() {
+  local n canon
+  if [[ "${TRACEBLOC_WSL_PHASE:-}" == client ]]; then return 0; fi
+  for n in $tb_old_settings; do
+    canon="$(tb_canonical_name "$n")"
+    warn "${n} is the old name of ${canon}. It still works in this release, but a later one will ignore it. Set ${canon} instead."
+  done
+}
+
 # tb_say_ignored_settings -- one warning for each setting of TB_IGNORED_SETTINGS
 # that is set (blank is unset, as for every TRACEBLOC_* setting).
 tb_say_ignored_settings() {
@@ -643,6 +673,7 @@ validate_config() {
   tb_report_usage >/dev/null \
     || error "TRACEBLOC_REPORT_USAGE must be 1, true or yes to turn usage records on, or 0, false or no (got '$report_usage')"
   [[ -z "${TRACEBLOC_TRAINING_RESOURCES:-}" ]] || _refuse_bad_training_override   # training-fit.sh
+  tb_warn_old_settings
   tb_say_ignored_settings
   tb_warn_unknown_settings
 }

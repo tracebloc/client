@@ -246,18 +246,19 @@ there.
 >
 > If you move this check again, move it to a job whose check-run name is in the
 > required-contexts list, and re-word this paragraph to name that job. Read the
-> list with:
+> list with (`<source-repo>` is the repository this chart is built in, not the
+> public `tracebloc/client`, which runs no checks):
 >
 > ```bash
-> gh api repos/tracebloc/client/branches/develop --jq '.protection.required_status_checks.contexts'
+> gh api repos/<source-repo>/branches/develop --jq '.protection.required_status_checks.contexts'
 > ```
 >
 > **Not** `branches/develop/protection` — an earlier version of this note said to
 > use that, and it is admin-only. Without admin it returns
 > `{"message":"Not Found","status":"404"}`, which is **indistinguishable from
 > "this branch is not protected"**, so a non-admin following the old instruction
-> concluded the opposite of the truth and the note defeated its own purpose
-> (Arturo review). The same 404 hides ruleset-only protection from that
+> concluded the opposite of the truth and the note defeated its own purpose.
+> The same 404 hides ruleset-only protection from that
 > endpoint even for admins. `branches/develop` → `.protection` is readable at
 > plain-member level and returns the same list.
 
@@ -418,8 +419,9 @@ the R8 Windows leg):
    pins a different release tag; the `$env:TRACEBLOC_BRANCH` developer escape and any
    non-`vX.Y.Z` ref require `$env:TRACEBLOC_ALLOW_UNVERIFIED = '1'` and warn
    loudly.
-2. **Signed manifest.** Its integrity surface is `$Files`, currently
-   `scripts/install-wsl.ps1` (the distro path), plus the bash core that path
+2. **Signed manifest.** Its integrity surface is `$Files`: `scripts/install-wsl.ps1`
+   (the distro path) and the scripts it loads (`install-base.ps1` and
+   `install-wsl-{distro,gpu,record,ready,account}.ps1`), plus the bash core that path
    runs inside its WSL2 distro: every `scripts/*.sh` key the manifest lists,
    which `install.ps1` fetches and verifies with the rest. All of it is hashed
    into the **same** `manifest.sha256`: the `WINDOWS_FILES` array in

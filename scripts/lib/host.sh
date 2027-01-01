@@ -240,7 +240,7 @@ tb_wsl_phase() {
 #   INSTALL_STATE_REASON=<word>, the reason the stop-and-check gate set (assess.sh), as
 #   it set it -- a tag such as credential-rejected, ns:<namespace> for a healthy
 #   client, or empty when the gate did not assess (--force, or a stale bootstrap
-#   without assess.sh). On credential-rejected the host runs `client create --reissue`
+#   without assess.sh), or the recheck's credential-rejected. On that word the host runs `client create --reissue`
 #   and puts TRACEBLOC_CREDENTIAL_REISSUED=1 on the client run's line;
 #   TRACEBLOC_KUBE_CONTEXT=<context>, tracebloc's kube context, which this run's
 #   kubeconfig merge added (k3s.sh). The merge leaves the current context alone, so

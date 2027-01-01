@@ -173,6 +173,46 @@ _set_tools_target() {
   fi
 }
 
+# _place_tool FILE NAME -- the checked program FILE to TRACEBLOC_TOOLS_DIR/NAME. In the
+# system location it is root's, 0755: root runs it, so no other account may change it.
+# Tier 0 (TRACEBLOC_TOOLS_SUDO empty) keeps it the user's own, under $HOME.
+_place_tool() {
+  if [ -n "$TRACEBLOC_TOOLS_SUDO" ]; then
+    sudo install -o 0 -g 0 -m 0755 "$1" "$TRACEBLOC_TOOLS_DIR/$2"
+  else
+    mv "$1" "$TRACEBLOC_TOOLS_DIR/$2"
+  fi
+}
+
+# _tool_is_roots FILE -- FILE is root:root at 0755. ls, as BSD and GNU stat differ.
+_tool_is_roots() {
+  local mode="" uid="" gid=""
+  read -r mode _ uid gid _ <<<"$(ls -ldn "$1" 2>/dev/null)" || true
+  [[ "${mode:0:10}" == "-rwxr-xr-x" && "$uid" == 0 && "$gid" == 0 ]]
+}
+
+# _placed_tools_to_root -- give root the helm and kubectl an earlier install left in the
+# system location under the installing user's name. Only a plain file the install record
+# says this installer put there: a symlink, or a copy the record does not name, is
+# someone else's and stays as it is.
+_placed_tools_to_root() {
+  [[ -n "${TRACEBLOC_TOOLS_SUDO:-}" ]] || return 0
+  local name file
+  for name in helm kubectl; do
+    file="$TRACEBLOC_TOOLS_DIR/$name"
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    ! _tool_is_roots "$file" || continue
+    if ! tb_record_has binary "$name" "$file"; then
+      log "${file} is not root's, but the install record does not say this installer put it there; left as it is."
+      continue
+    fi
+    sudo chown 0:0 "$file" 2>/dev/null || true
+    sudo chmod 0755 "$file" 2>/dev/null || true
+    if _tool_is_roots "$file"; then log "${file} now belongs to root."
+    else warn "Couldn't make root the owner of ${file}, so another account can still change it. Run: sudo chown 0:0 ${file}"; fi
+  done
+}
+
 # _kubectl_url VERSION ARCH -- kubectl's download. The platform slug defaults to linux,
 # so Linux (and every bats fetch test that leaves OS_DL unset) is byte-identical; the
 # macOS path sets OS_DL=darwin so the SAME pinned/verified fetch honors the pins there too.
@@ -200,12 +240,7 @@ _fetch_kubectl() {
   _verify_sha256 "$want" "${tmpdir}/kubectl" \
     || { rm -rf "$tmpdir"; error "System tool checksum verification failed"; }
   chmod +x "${tmpdir}/kubectl"
-  # Tier 0 → no sudo (TRACEBLOC_TOOLS_SUDO empty, TRACEBLOC_TOOLS_DIR under $HOME).
-  if [ -n "$TRACEBLOC_TOOLS_SUDO" ]; then
-    sudo mv "${tmpdir}/kubectl" "$TRACEBLOC_TOOLS_DIR/kubectl"
-  else
-    mv "${tmpdir}/kubectl" "$TRACEBLOC_TOOLS_DIR/kubectl"
-  fi
+  _place_tool "${tmpdir}/kubectl" kubectl || { rm -rf "$tmpdir"; return 1; }
   rm -rf "$tmpdir"
 }
 
@@ -368,12 +403,7 @@ _fetch_helm_release() {
   fi
   tar -xzf "${tmpdir}/${tarball}" -C "$tmpdir" "${os}-${arch}/helm"
   chmod +x "${tmpdir}/${os}-${arch}/helm"
-  # Tier 0 → no sudo (TRACEBLOC_TOOLS_SUDO empty, TRACEBLOC_TOOLS_DIR under $HOME).
-  if [ -n "$TRACEBLOC_TOOLS_SUDO" ]; then
-    sudo mv "${tmpdir}/${os}-${arch}/helm" "$TRACEBLOC_TOOLS_DIR/helm"
-  else
-    mv "${tmpdir}/${os}-${arch}/helm" "$TRACEBLOC_TOOLS_DIR/helm"
-  fi
+  _place_tool "${tmpdir}/${os}-${arch}/helm" helm || { rm -rf "$tmpdir"; return 1; }
   rm -rf "$tmpdir"
 }
 
@@ -426,6 +456,7 @@ install_helm() {
     fi
     tb_record_write binary helm "$TRACEBLOC_TOOLS_DIR/helm"
   fi
+  _placed_tools_to_root
   _ensure_helm_executable
   # bare `helm version` (not --short: it may be dropped like kubectl's was). --rm
   # removes our TRACEBLOC_TOOLS_DIR copy only if IT is the binary that failed (-ef guard),
@@ -458,8 +489,9 @@ _nvidia_gpu_setup() {
   if _gpu_floor_skips; then
     log "NVIDIA GPU below the floor (${TB_GPU_FLOOR_VERDICT}) — no driver, toolkit or GPU wiring; CPU mode."
   elif ! install_nvidia_drivers; then
-    # No driver went in: it said so and how to install one; CPU mode, no toolkit.
-    log "No NVIDIA driver — no toolkit or GPU wiring; CPU mode."
+    # No driver went in, or the one here cannot be used: it said so and what to do; CPU
+    # mode, no toolkit.
+    log "No usable NVIDIA driver — no toolkit or GPU wiring; CPU mode."
   else
     _native_k3s_gpu_prepare
   fi

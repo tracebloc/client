@@ -24,13 +24,13 @@
 # GC grant (`list` + `delete`). `list` on secrets does widen exposure
 # namespace-wide, so it stays a deliberate, flag-gated grant scoped to
 # `secrets` alone (never configmaps) — least privilege, and byte-for-byte
-# unchanged when off (Saqlain review).
+# unchanged when off.
 #
 # `patch` IS THE SECOND CYCLE. Cycle 1 CREATES the cred Secret
 # and is covered by `create` above; cycle 2 reuses the experiment's Secret and
-# PATCHES it, which nothing here granted. Measured on dev, experiment 15044:
+# PATCHES it, which nothing here granted. Measured on a development edge:
 #
-#   secrets "tb-dbcreds-exp15044c2-0fbcc6e0f93f" is forbidden:
+#   secrets "tb-dbcreds-exp<id>c2-<suffix>" is forbidden:
 #   User "system:serviceaccount:e2e-tier-a:e2e-tier-a-jobs-manager"
 #   cannot patch resource "secrets" in API group "" in the namespace
 #

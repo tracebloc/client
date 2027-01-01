@@ -40,11 +40,6 @@ param([string]$CoreDir)
 # running it, and Confirm-CoreDir checks it again through $CoreFiles below.
 . (Join-Path $PSScriptRoot 'install-base.ps1')
 
-# The end of a run Windows needs a restart for: not a failure, so ⚠ and no log.
-function Write-RestartNeeded {
-  Write-SetupEnd -Glyph ([char]0x26A0) -Color Yellow -Head 'Restart Windows to finish turning on WSL' -Next 'Then run the installer again; it continues from here:' -NoLog
-}
-
 # What this script uses from -CoreDir, as manifest keys, beside the core's scripts
 # (Get-CoreScriptKeys). This script is one of them: the tree it is handed must
 # hold the same verified copy of it, and of each file it loads from beside itself.
@@ -502,10 +497,26 @@ $CorePassThroughVars = @('TRACEBLOC_INSTALL_REF', 'TRACEBLOC_ENV', 'TRACEBLOC_SK
 #   - a forced reinstall;
 #   - the leftover-data guard's answer, and skipping that guard;
 #   - the usage-records switch, which the client run writes into the chart's values.
-# Each other one is in $CoreSettingsReadOnHost or $CoreSettingsNotUsed. A Pester
-# case holds every name the header, the --help and settings.sh's resolution lines
-# name to one of the three.
+# Each other one is in $CoreRegistryVars, in $CoreSettingsReadOnHost, or in
+# $CoreSettingsNotUsed (install-wsl-ready.ps1). A Pester case holds every name the header, the --help and
+# settings.sh's resolution lines name, and every input the core declares
+# (scripts/tests/installer-state.tsv, settings.sh's tb_tuning_aliases), to one of the
+# four.
 $CoreSettingVars = @('TRACEBLOC_NAMESPACE', 'TRACEBLOC_TRAINING_RESOURCES', 'TRACEBLOC_FORCE_REINSTALL', 'TRACEBLOC_LEFTOVER_ACTION', 'TRACEBLOC_SKIP_LEFTOVER_GUARD', 'TRACEBLOC_REPORT_USAGE')
+# The core's switches, waits and floors: what its own errors tell the user to set, and
+# the rest of the same kind. They mean the same in the distro.
+$CoreSettingVars += @(
+  'TRACEBLOC_SKIP_PREFLIGHT', 'TRACEBLOC_READY_TIMEOUT', 'TRACEBLOC_SKIP_TRAINING_PREPULL', 'TRACEBLOC_API_WAIT_S',
+  # Kept apart: adjacent, the publish guard's gitleaks reads the two names as a key.
+  'TRACEBLOC_ALLOW_ARM64', 'TRACEBLOC_DEVICE_TYPE', 'TRACEBLOC_PLAIN', 'TRACEBLOC_HELM_LOCK_WAIT_S',
+  'TRACEBLOC_MYSQL_FIRST_BOOT_SETTLE', 'TRACEBLOC_CURL_MAX_TIME', 'TRACEBLOC_CURL_CONNECT_TIMEOUT', 'TRACEBLOC_PULL_TIMEOUT',
+  'TRACEBLOC_ASSESS_KUBECTL_TIMEOUT', 'TRACEBLOC_PROGRESS_KUBECTL_TIMEOUT', 'TRACEBLOC_PROBE_TIMEOUT', 'TRACEBLOC_METRICS_WAIT_S',
+  'TRACEBLOC_HELM_LIST_TIMEOUT', 'TRACEBLOC_HELM_TIMEOUT_MIN', 'TRACEBLOC_HELM_VALUES_TIMEOUT', 'TRACEBLOC_PM_KILL_GRACE',
+  'TRACEBLOC_K3S_CRI_TIMEOUT', 'TRACEBLOC_K3S_INSTALL_SH_TIMEOUT', 'TRACEBLOC_K3S_START_TIMEOUT', 'TRACEBLOC_GPU_CDI_TIMEOUT', 'TRACEBLOC_GPU_PROFILER_TIMEOUT',
+  'TRACEBLOC_GPU_DEVICE_PLUGIN_NAMESPACE', 'TRACEBLOC_WSL_INTEROP_TIMEOUT', 'TRACEBLOC_WSL_INTEROP_KILL_AFTER',
+  'TRACEBLOC_NS_TERMINATING_WAIT_S', 'TRACEBLOC_NS_TERMINATING_POLL_S',
+  'TRACEBLOC_PF_MIN_DISK_GB', 'TRACEBLOC_PF_WARN_DISK_GB', 'TRACEBLOC_PF_MIN_MEM_GB', 'TRACEBLOC_PF_WARN_MEM_GB', 'TRACEBLOC_PF_REC_MEM_GB',
+  'TRACEBLOC_PF_OS_RESERVE_GB', 'TRACEBLOC_PF_VM_MEM_GRACE_MIB', 'TRACEBLOC_PF_MIN_CPU', 'TRACEBLOC_PF_REC_CPU', 'TRACEBLOC_PF_PORT_READ_TIMEOUT')
 $CorePassThroughVars += $CoreSettingVars
 
 # The settings the bootstrap reads on Windows itself, and does not carry:
@@ -514,25 +525,11 @@ $CorePassThroughVars += $CoreSettingVars
 #     case (Get-ExampleOptOut); the distro's runs never do.
 #   - TRACEBLOC_EXAMPLE_TIMEOUT: that same host-side setup is the one it bounds
 #     (Invoke-HostExample, through Get-ReinstallTimeout).
-$CoreSettingsReadOnHost = @('TRACEBLOC_SUBSTRATE', 'TRACEBLOC_SKIP_EXAMPLE', 'TRACEBLOC_EXAMPLE_TIMEOUT')
-
-# The settings the distro path does not use, and why: one that is set is said
-# (Write-CoreSettingsNotUsed), never dropped without a word. Only the
-# TRACEBLOC_ names: the legacy ones are generic (CLUSTER_NAME, SERVERS) and can be
-# set for other tools.
-$CoreSettingsNotUsed = [ordered]@{
-  TRACEBLOC_CLUSTER_NAME      = 'the tracebloc WSL distro runs one cluster, tracebloc'
-  TRACEBLOC_SERVERS           = 'the tracebloc WSL distro runs one node'
-  TRACEBLOC_AGENTS            = 'the tracebloc WSL distro runs one node'
-  TRACEBLOC_K3D_VERSION       = 'the tracebloc WSL distro does not use k3d'
-  TRACEBLOC_K8S_VERSION       = "the tracebloc WSL distro's image carries its Kubernetes version"
-  TRACEBLOC_HELM_VERSION      = 'the tracebloc WSL distro uses the Helm version the installer pins'
-  TRACEBLOC_STORAGE_MODE      = 'the tracebloc WSL distro keeps datasets inside its node'
-  TRACEBLOC_HOST_DATA_DIR     = "tracebloc keeps its data on the tracebloc WSL distro's own disk"
-  TRACEBLOC_HOST_DATASET_DIR  = 'a separate dataset folder is not supported on Windows yet'
-  TRACEBLOC_LAUNCH_PATH       = "the core captures the distro's own launch PATH"
-  TRACEBLOC_SKIP_REBOOT_PROMPT = 'nothing installs a GPU driver in the tracebloc WSL distro, so there is no reboot to skip'
-}
+#   - what names this install to tracebloc: the account steps here ask for it;
+#   - which installer install.ps1 fetches, and how it checks it.
+$CoreSettingsReadOnHost = @('TRACEBLOC_SUBSTRATE', 'TRACEBLOC_SKIP_EXAMPLE', 'TRACEBLOC_EXAMPLE_TIMEOUT', 'TRACEBLOC_NO_EXAMPLE',
+  'TRACEBLOC_CLIENT_NAME', 'TRACEBLOC_CLIENT_LOCATION', 'TRACEBLOC_CLIENT_PROVIDER', 'TRACEBLOC_MACHINE_NAME',
+  'TRACEBLOC_REF', 'TRACEBLOC_BRANCH', 'TRACEBLOC_SOURCE_REPO', 'TRACEBLOC_ALLOW_UNVERIFIED', 'TRACEBLOC_DOCTOR_TIMEOUT', 'TRACEBLOC_UPGRADE_CLI')
 
 # THE HOST'S PROXY IN THE DISTRO ("Proxy and
 # CA"; NAT, with the proxy on k3s's unit). Both runs get every name
@@ -561,7 +558,11 @@ $CoreSettingsNotUsed = [ordered]@{
 # Windows' Internet settings is not read here either.
 $CoreProxyVars = @('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy')
 $CoreNoProxyVars = @('NO_PROXY', 'no_proxy')
-$CoreWslEnvVars = $CoreProxyVars + $CoreNoProxyVars
+# THE REGISTRY MIRROR AND ITS LOGIN, which lib/chart-source.sh's _image_mirror_yaml
+# reads. They cross by WSLENV as the proxy does, never on the line: one is a password.
+# All five go together, because a mirror without its login leaves every pull refused.
+$CoreRegistryVars = @('TRACEBLOC_IMAGE_REGISTRY', 'TRACEBLOC_REGISTRY_SERVER', 'TRACEBLOC_REGISTRY_USERNAME', 'TRACEBLOC_REGISTRY_PASSWORD', 'TRACEBLOC_REGISTRY_EMAIL')
+$CoreWslEnvVars = $CoreProxyVars + $CoreNoProxyVars + $CoreRegistryVars
 
 # The WSLENV a core run starts with: the user's own entries first, as set, then
 # NAME/u for each of $CoreWslEnvVars that is set and not listed already (a name
@@ -586,20 +587,20 @@ function Get-CoreWslEnv {
 # $null when it is. The rule is Go's proxy reader, which containerd and k3s read
 # these variables with: a URL with a scheme and a host, or else host[:port] with
 # http:// assumed. The schemes Go's transport dials are http, https, socks5 and
-# socks5h. A value with a space in it is never one.
+# socks5h. A value with a space in it is never one, nor is this computer's own loopback
+# (Px, cntlm): the distro is on NAT, where 127.0.0.1 is the distro itself.
 $ProxySchemes = @('http', 'https', 'socks5', 'socks5h')
 function Get-ProxyValueProblem {
   param([string]$Value)
   # Never trimmed: the line carries the value as set, and Go reads a padded one as
   # no proxy address.
-  $v = $Value
-  if ($v -match '\s') { return 'it has a space in it' }
-  $text = $v
-  if ($v -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://') { $text = "http://$v" }
+  if ($Value -match '\s') { return 'it has a space in it' }
+  $text = if ($Value -match '^[A-Za-z][A-Za-z0-9+.-]*://') { $Value } else { "http://$Value" }
   $uri = $null
   if (-not [Uri]::TryCreate($text, [UriKind]::Absolute, [ref]$uri)) { return 'it is neither a URL nor a host[:port]' }
   if (-not $uri.Host) { return 'it names no host' }
   if ($ProxySchemes -notcontains $uri.Scheme) { return "its scheme, $($uri.Scheme), is not $(($ProxySchemes[0..($ProxySchemes.Count - 2)]) -join ', ') or $($ProxySchemes[-1])" }
+  if ($uri.IsLoopback) { return 'it points at this computer itself (localhost), which the tracebloc WSL distro cannot reach' }
   return $null
 }
 
@@ -747,16 +748,6 @@ function New-CoreRunArguments {
   return $a
 }
 
-# Says each setting in $CoreSettingsNotUsed that is set, and why the distro path
-# does not use it. Once, before the core's first run.
-function Write-CoreSettingsNotUsed {
-  foreach ($name in $CoreSettingsNotUsed.Keys) {
-    if ([Environment]::GetEnvironmentVariable($name)) {
-      Warn "$name is set, but the install in the tracebloc WSL distro does not use it: $($CoreSettingsNotUsed[$name])."
-    }
-  }
-}
-
 # The console's input encoding, read and set: seams for Invoke-CoreRun, since the
 # test suite's .NET Core console never has a preamble to take out.
 # Get-ConsoleInputEncoding and Set-ConsoleInputEncoding, in install-base.ps1: install.ps1's
@@ -776,7 +767,7 @@ function Invoke-CoreRun {
   $psi.FileName = $FilePath
   $psi.Arguments = (@($ArgumentList | ForEach-Object { ConvertTo-WindowsArgument $_ }) -join ' ')
   $psi.UseShellExecute = $false
-  # The host's proxy crosses by WSLENV, in the child's environment only (section 5).
+  # The proxy and the registry login cross by WSLENV, in the child's environment only (section 5).
   $wslenv = Get-CoreWslEnv
   if ($wslenv) { $psi.EnvironmentVariables['WSLENV'] = $wslenv }
   $psi.RedirectStandardInput = ($null -ne $Stdin)

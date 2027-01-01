@@ -37,7 +37,7 @@ kubectl comes with k3s. The installer installs no Docker and no k3d. k3s lives i
 **An NVIDIA GPU.** GPU training needs NVIDIA driver R580 or newer (CUDA 13). With an older driver the installer sets the machine up in CPU mode. To use the GPU, update the driver, reboot, and run the installer again. On Ubuntu, this command updates it:
 
 ```bash
-sudo ubuntu-drivers install --gpgpu nvidia:580-server
+sudo ubuntu-drivers install --gpgpu nvidia:580-server && sudo apt-get install -y nvidia-utils-580-server
 ```
 
 **Without administrator rights.** An administrator runs this once, with your user name in place of `<user>`:
@@ -86,7 +86,7 @@ Deleting the file and the context's entries by hand does not get the installer p
 
 **When Docker is gone.** If the install record or the `k3d-tracebloc` kubeconfig context says k3d, and Docker cannot be used (there is no `docker` command, or it fails outright), the old secure environment is out of the installer's reach, and it does not stop. It removes the `k3d-tracebloc` context from your kubeconfig and no other (a k3d cluster of your own keeps its context, and your current context stays unless it was `k3d-tracebloc`), moves the install record aside to `install-record.json.k3d-<timestamp>` (kept, not deleted), says so in two lines, and continues the install. It touches nothing on the cluster side; the old secure environment shows as Offline on tracebloc. With Docker usable, or a `docker` that does not answer in time (it may be a live cluster behind a stuck Docker), the stop and its way out above stay: there is no moving a k3d machine.
 
-**Hosts.** Before a run changes anything, the installer checks each host that run needs. The last column says which runs need it.
+**Hosts.** Before a run changes anything, the installer checks each host that run needs. The last column says which runs need it. With a registry mirror set (`TRACEBLOC_IMAGE_REGISTRY`), it checks your mirror in place of Docker Hub and `ghcr.io`; [INSTALL.md](INSTALL.md#blocked-container-registry-mirror--air-gapped) says what the mirror does not cover.
 
 | Host | Why | Needed |
 |---|---|---|
@@ -97,6 +97,8 @@ Deleting the file and the context's entries by hand does not get the installer p
 | `rpm.rancher.io` | k3s's SELinux policy, on an SELinux-enforcing RHEL, Fedora or SUSE machine | every run |
 | `github.com`, `release-assets.githubusercontent.com` | the k3s release | until k3s is installed, and on a run that upgrades it |
 | `get.helm.sh` | Helm | until Helm is installed |
+
+**The signature check.** On every run, the installer downloads the release's chart and its signature from `github.com`, whose release files come from `release-assets.githubusercontent.com`, and checks that tracebloc signed the chart. The check reads Sigstore's trust root from `tuf-repo-cdn.sigstore.dev`. So every run needs these three hosts, also once everything in the table is installed. The installer's first check doesn't probe `tuf-repo-cdn.sigstore.dev`: when it is blocked, the signature check stops the install and names it.
 <!-- prerequisites:linux:end -->
 
 Once it is installed, the secure environment also reaches the hosts in [INSTALL.md § Network requirements](INSTALL.md#network-requirements-egress-allowlist).
@@ -159,13 +161,15 @@ A Mac the table above rules out (an Intel Mac, or an older macOS) is stopped by 
 | `dl.k8s.io` | kubectl |
 | `github.com`, `release-assets.githubusercontent.com` | Apple's `container` runtime, its signed package |
 | `get.helm.sh` | Helm |
+
+**The signature check.** On every run, the installer downloads the release's chart and its signature from `github.com`, whose release files come from `release-assets.githubusercontent.com`, and checks that tracebloc signed the chart. The check reads Sigstore's trust root from `tuf-repo-cdn.sigstore.dev`. So every run needs these three hosts, also once everything in the table is installed. The installer's first check doesn't probe `tuf-repo-cdn.sigstore.dev`: when it is blocked, the signature check stops the install and names it.
 <!-- prerequisites:macos:end -->
 
 Once it is installed, the secure environment also reaches the hosts in [INSTALL.md § Network requirements](INSTALL.md#network-requirements-egress-allowlist).
 
 ### The Mac's GPU
 
-<!-- Maintainers: these figures are the tracebloc runner's, in the CLI's code, and no test reads them back here. The 8 GB kept for macOS, the 8 GB side-by-side line and the half-the-memory cap are in internal/runner/admission; the 7 days, the feed and the 7-day hold are in internal/runner/macos; the GPU test is internal/runner/gputest; the reason codes are internal/runner/node.go; the flags are internal/cli/resources_applegpu.go. The engine's sizes are the published bundle's (ghcr.io/tracebloc/engine-macos-arm64: its layer, and its disk-bytes annotation), measured 2026-10-20. The login item's label is TB_MAC_CT_RUNNER_LABEL in scripts/lib/mac-container.sh. Re-read them when any of those change. -->
+<!-- Maintainers: these figures are the tracebloc runner's, in the CLI's code, and no test reads them back here. The 8 GB kept for macOS, the 8 GB side-by-side line and the half-the-memory cap are in internal/runner/admission; the 7 days, the feed and the 7-day hold are in internal/runner/macos; the GPU test is internal/runner/gputest; the reason codes are internal/runner/node.go; the flags are internal/cli/resources_applegpu.go. The engine's sizes are the published bundle's (ghcr.io/tracebloc/engine-macos-arm64: its layer, and its disk-bytes annotation), measured 2026-10-20. The login item's label is TB_MAC_CT_RUNNER_LABEL in scripts/lib/mac-login-items.sh. Re-read them when any of those change. -->
 
 A Mac that meets what this section asks for also trains on its GPU. The tracebloc runner, part of the tracebloc CLI, runs each GPU training as a process on the Mac rather than in tracebloc's VM, inside a sandbox of its own ([SECURITY.md § The runner](SECURITY.md#the-runner-gpu-training-on-the-mac)). A second login item, `io.tracebloc.runner`, keeps the runner going beside `io.tracebloc.node`. A training the GPU cannot take trains on the CPU instead, so a Mac without its GPU still takes every training.
 
@@ -215,7 +219,7 @@ wsl --install --no-distribution
 
 When WSL is installed but older, the command it names is `wsl --update` instead. If WSL is still too old after that, the installer stops and says so: the update may need a restart of Windows.
 
-If you are an administrator yourself, Windows asks you once to allow it, and that command is the only thing the installer runs elevated. Where `wsl --install` cannot run, for example from a deployment tool running as SYSTEM, IT can instead turn on the Windows features `Microsoft-Windows-Subsystem-Linux` and `VirtualMachinePlatform`, install WSL's own package, and restart. If Windows asks for a restart, the installer says: "Restart Windows, then run the same install command again: it continues from here."
+If you are an administrator yourself, Windows asks you once to allow it, and that command is the only thing the installer runs elevated. Where `wsl --install` cannot run, for example from a deployment tool running as SYSTEM, IT can instead turn on the Windows features `Microsoft-Windows-Subsystem-Linux` and `VirtualMachinePlatform`, install WSL's own package, and restart. If Windows asks for a restart, the installer says: "Restart Windows, then run the same install command again: it continues from here." The restart clears settings made with `$env:` in that window, so the installer lists the names of the ones to set again.
 
 **What the installer puts on the machine:**
 
@@ -232,13 +236,13 @@ The installer installs no Docker Desktop, no winget packages and no k3d. `traceb
 
 **A machine that runs tracebloc on k3d.** This installer no longer sets up tracebloc on Docker Desktop with k3d, nor moves a machine off it. On such a machine it stops before WSL is touched, names the secure environment it found, and changes nothing on this machine. It finds one from the files that install left, or, with none of them, from the containers Docker still has for its cluster; with no file saying k3d, k3d installed and Docker not answering, it cannot tell, and stops. When the install record or the `k3d-tracebloc` kubeconfig context says k3d and Docker cannot be used (no `docker` command, or one that fails outright), it does not stop: it removes the `k3d-tracebloc` context from the kubeconfig and no other, moves the install record and `install-state.json` aside, each to `<its name>.k3d-<timestamp>`, says so in two lines and continues; the old secure environment shows as Offline on tracebloc. With an install record that says `k3s` and the `k3d-tracebloc` context still in your kubeconfig, it stops whatever Docker says, and names that context's entries to delete. With Docker usable, or one that does not answer in time, it stops, and to move the machine, delete that secure environment with `tracebloc delete`. Then delete `%USERPROFILE%\.tracebloc\install-state.json` and the `k3d-tracebloc` entries from your kubeconfig if they are still there, and run this installer again. Moving is a reinstall: its secure environment and that environment's data are deleted, its datasets are ingested again, and it comes back as a new secure environment. Your use cases and models stay on tracebloc.
 
-**A proxy.** Set `HTTPS_PROXY`, and `HTTP_PROXY` and `NO_PROXY` if your network needs them, in Windows' environment before the install. The installer stops before it sets up the distro if a proxy variable holds a value the cluster could not use. Windows' own downloads use `HTTPS_PROXY`. The installer hands these variables into the distro, and k3s gets them there.
+**A proxy.** Set `HTTPS_PROXY`, and `HTTP_PROXY` and `NO_PROXY` if your network needs them, in Windows' environment before the install. The installer stops before it sets up the distro if a proxy variable holds a value the cluster could not use. That includes a proxy on this computer itself (`localhost` or `127.0.0.1`), which the distro cannot reach: use an address other computers on your network can reach. Windows' own downloads use `HTTPS_PROXY`, with or without `http://` and a login (`http://user:password@proxy.example.com:3128`). The installer hands these variables into the distro, and k3s gets them there.
 
 **A proxy that inspects TLS.** Its root certificate needs no extra step. The installer copies this computer's trusted root certificates, the machine's and the signed-in user's, into the distro before its first download there. It stops if the distro's trust bundle does not hold every one, and restarts k3s if it already runs, so k3s reads them too.
 
 **An NVIDIA GPU.** GPU training needs NVIDIA driver R580 or newer (CUDA 13), from NVIDIA's download page, https://www.nvidia.com/Download/index.aspx. With an older driver the installer sets the machine up in CPU mode. To use the GPU, update the driver, reboot, and run the installer again.
 
-**Hosts.** Windows downloads the installer and the tracebloc CLI from `github.com`, whose release files come from `release-assets.githubusercontent.com`, and the distro's image from `ghcr.io`. Inside the distro, the installer checks each of these before it starts. The first four rows are always needed. The distro's image carries k3s, so the k3s release is needed only on a run that upgrades it. Helm is needed until Helm is installed.
+**Hosts.** Windows downloads the installer and the tracebloc CLI from `github.com`, whose release files come from `release-assets.githubusercontent.com`, and the distro's image from `ghcr.io`. Inside the distro, the installer checks each of these before it starts. The first four rows are always needed. The distro's image carries k3s, so the k3s release is needed only on a run that upgrades it. Helm is needed until Helm is installed. With a registry mirror set (`TRACEBLOC_IMAGE_REGISTRY`), the check inside the distro asks your mirror in place of Docker Hub and `ghcr.io`; [INSTALL.md](INSTALL.md#blocked-container-registry-mirror--air-gapped) says what the mirror does not cover.
 
 | Host | Why |
 |---|---|
@@ -248,4 +252,6 @@ The installer installs no Docker Desktop, no winget packages and no k3d. `traceb
 | `tracebloc.github.io` | the tracebloc Helm charts |
 | `github.com`, `release-assets.githubusercontent.com` | the k3s release |
 | `get.helm.sh` | Helm |
+
+**The signature check.** On every run, Windows checks that tracebloc signed the installer it downloaded, and the installer inside the distro checks the same of the release's chart, which it downloads from `github.com` with its signature. Both checks read Sigstore's trust root from `tuf-repo-cdn.sigstore.dev`. So every run needs that host, `github.com` and `release-assets.githubusercontent.com`, both from Windows and inside the distro. The first check doesn't probe `tuf-repo-cdn.sigstore.dev`: when it is blocked, the signature check stops the install.
 <!-- prerequisites:windows:end -->

@@ -52,11 +52,27 @@ _dashboard_link_open() {
       # with none gets the address printed instead.
       [[ -n "${DISPLAY:-}" ]] || return 1
       has xdg-open || return 1
-      _bounded 15 xdg-open "$url" >/dev/null 2>&1 || return 1
+      _dashboard_link_xdg_open "$url" || return 1
       ;;
     *) return 1 ;;
   esac
   return 0
+}
+
+# _dashboard_link_xdg_open URL -- xdg-open, detached. On i3 or sway it runs the browser
+# itself, in the foreground, so a deadline here would close the browser: still running
+# after 5s (10 ticks of 0.5s) means opened, and an opener that ended first says
+# by its status. It keeps running after the installer: no terminal, no hangup, and
+# neither the install lock (fd 9) nor the terminal copy (fd 7) stays open in it.
+_dashboard_link_xdg_open() {
+  local pid n=0
+  ( trap '' HUP; exec xdg-open "$1" ) </dev/null >/dev/null 2>&1 7>&- 9>&- &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ $n -ge 10 ]]; then disown "$pid" 2>/dev/null || true; return 0; fi
+    sleep 0.5; n=$((n + 1))
+  done
+  wait "$pid"
 }
 
 # _dashboard_link_desktop -- a browser on this machine is in front of whoever runs the

@@ -137,9 +137,10 @@ _nvidia_unsupported_name() {
 
 # _nvidia_driver_update_cmd FLOOR -- the command the hint tells the user to run to
 # update the driver to FLOOR's series on this machine, or nothing. Printed, never run:
-# prepare-host reaches this, and only the root executor runs sudo there.
+# prepare-host reaches this, and only the root executor runs sudo there. The --gpgpu
+# driver has no nvidia-smi, which is in nvidia-utils (gpu-nvidia.sh _nvidia_utils_install).
 _nvidia_driver_update_cmd() {
-  if has ubuntu-drivers; then printf 'sudo ubuntu-drivers install --gpgpu nvidia:%s-server' "${1%%.*}"
+  if has ubuntu-drivers; then printf 'sudo ubuntu-drivers install --gpgpu nvidia:%s-server && sudo apt-get install -y nvidia-utils-%s-server' "${1%%.*}" "${1%%.*}"
   elif has apt-get; then printf 'sudo apt-get install -y nvidia-driver-%s' "${1%%.*}"
   elif has dnf; then printf 'sudo dnf module install -y nvidia-driver:latest-dkms'
   fi
@@ -568,6 +569,12 @@ detect_gpu() {
       NVIDIA_DRIVER_OK=false
       if ! _gpu_arch_supported; then
         _gpu_arch_unsupported_report "$(_lspci_display_devices "$lspci_out" | grep -i -m1 'NVIDIA' || true)"
+        return
+      fi
+      # A loaded driver is no missing driver: step b adds nvidia-smi and judges the GPU
+      # (gpu-nvidia.sh _nvidia_driver_loaded_setup), and never installs a driver over it.
+      if _nvidia_kernel_module_loaded; then
+        info "NVIDIA GPU detected. Its driver is loaded, but nvidia-smi is missing or does not work."
         return
       fi
       warn "NVIDIA GPU detected — drivers not yet installed."

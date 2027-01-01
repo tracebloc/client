@@ -96,15 +96,15 @@ The default `client-pvc` is set by the parent client chart's PVC block (see `val
 
 | Resource | Owner | Lifecycle |
 |---|---|---|
-| `ConfigMap/<release>-config` (holds `ingest.yaml`) | this chart | created by `helm install`, deleted by `helm uninstall` |
-| `Job/<release>-submit` (post-install hook that POSTs) | this chart | created post-install, removed before each `helm upgrade` |
+| `ConfigMap/<release>-config` (holds `ingest.yaml`) | this chart | created by `helm install`, replaced by each `helm upgrade`, **left behind by `helm uninstall`** (it is a hook resource) |
+| `Job/<release>-submit` (post-install hook that POSTs) | this chart | created post-install, replaced by each `helm upgrade`, removed by Kubernetes 10 minutes after it finishes |
 | `ServiceAccount/<serviceAccount.name>` | **parent `tracebloc/client` chart** (as of 0.2.0; this chart can still create it via `serviceAccount.create: true` when targeting a pre-1.3.4 parent) | tied to the parent client release |
 | `ConfigMap/ingest-config-<hash>` (per-run, mounted into the ingestor Pod) | **jobs-manager** | created by jobs-manager on accept; not managed by Helm |
 | `Secret/ingest-token-<hash>` (per-run, holds `BACKEND_TOKEN`) | **jobs-manager** | same |
 | `Job/ingest-job-<hash>` (the actual ingestor) | **jobs-manager** | same |
 | **Ingested data** (rows in cluster-internal MySQL + metadata POSTed to the backend) | **the cluster** | persists past `helm uninstall` |
 
-**`helm uninstall my-dataset` will not delete the running ingestor Job or any ingested data.** It removes only the config + hook artifacts above. Document this with operators so they don't expect uninstall to act as a "cancel ingestion" button.
+**`helm uninstall my-dataset` will not delete the running ingestor Job or any ingested data.** It does not delete the config + hook artifacts above either: see [Uninstalling](#uninstalling). Document this with operators so they don't expect uninstall to act as a "cancel ingestion" button.
 
 ## How the install works end-to-end
 
@@ -113,7 +113,7 @@ The default `client-pvc` is set by the parent client chart's PVC block (see `val
 3. The hook reads its SA token from the projected volume and the `ingest.yaml` from the ConfigMap mount.
 4. The hook POSTs `{ ingest_config, idempotency_key }` (and `image_digest` if you explicitly pinned one) to `jobs-manager:8080/internal/submit-ingestion-run`.
 5. **jobs-manager** validates the SA token via Kubernetes TokenReview, then checks the (SA, table) pair against the cluster's `ingestionAuthz` policy (a ConfigMap rendered by the parent `tracebloc/client` chart).
-6. If authorized, jobs-manager validates the YAML against the `ingest.v1` JSON schema, resolves the image digest (the body's value if you pinned one, otherwise the cluster's configured default from `TRACEBLOC_INGESTOR_IMAGE_DIGEST`), mints a backend token, creates the per-run ConfigMap + Secret + Job, records the run for idempotency, and returns `201` (or `200` if this idempotency_key has been seen before).
+6. If authorized, jobs-manager validates the YAML against the `ingest.v1` JSON schema, resolves the image digest (the body's value if you pinned one, otherwise the cluster's configured default from `TRACEBLOC_INGESTOR_IMAGE_DIGEST`), mints a backend token, creates the per-run ConfigMap + Secret + Job, records the run for idempotency, and returns `201`. If this idempotency_key has been seen before, no new run starts: the answer is `200` (a replay) when the table, image digest and ingest config are all unchanged, and `409` when any of them changed.
 7. The hook treats `2xx` as success and exits 0; `helm install` reports success. Non-`2xx` exits 1 and `helm install` fails with the response body in the output.
 
 The customer never builds an image. The customer never writes a Dockerfile. The customer writes ~8 lines of YAML.
@@ -130,7 +130,7 @@ This stratification is intentional. The image picks up bugfixes and security pat
 
 ### What about previously-installed ingestor releases?
 
-Nothing to upgrade. The chart is fire-and-forget: each `helm install` POSTs once to jobs-manager, the ingestor Job runs to completion, and the chart artifacts (ConfigMap + completed hook Job) become inert. There's no controller to update, no deployment to roll, no scheduled work to bump. `helm upgrade <release>` would replay the same submission as a 200 no-op (the idempotency key was stamped at install time and is preserved under `--reuse-values`).
+Nothing to upgrade. The chart is fire-and-forget: each `helm install` POSTs once to jobs-manager, the ingestor Job runs to completion, and the chart artifacts (ConfigMap + completed hook Job) become inert. There's no controller to update, no deployment to roll, no scheduled work to bump. `helm upgrade <release>` keeps the idempotency key stamped at install time, so it never starts a second run: with nothing changed it is a `200` no-op, and with a changed table, image digest or ingest config jobs-manager answers `409` and the upgrade fails. To ingest again, `helm uninstall` the release and `helm install` it: every install gets a new key.
 
 ## Required values
 
@@ -156,7 +156,7 @@ When set, the digest must be the full canonical form (`sha256:` + 64 lowercase h
 |---|---|---|
 | `jobsManager.endpoint` | `http://jobs-manager.<release-namespace>.svc.cluster.local:8080` (auto-resolved) | The ingestor release and the parent `tracebloc/client` release live in different namespaces, or you're testing against a port-forward. |
 | `serviceAccount.name` | `ingestor` | The cluster's `ingestionAuthz` policy expects a different SA name. (Default matches the parent chart's default.) |
-| `idempotencyKey` | `<release>-<unix-epoch>` (regenerated every install) | You want strict at-most-once semantics across reinstalls of the same release name — pass a stable UUID so jobs-manager replays the original run instead of starting a new one. |
+| `idempotencyKey` | `<release>-<unix-epoch>` (regenerated every install, kept by `helm upgrade`) | You want strict at-most-once semantics across reinstalls of the same release name — pass a stable UUID so jobs-manager replays the original run instead of starting a new one. |
 | `hookTimeoutSeconds` | `30` | Slow networks or large schemas. |
 
 See `values.yaml` for the full set.
@@ -180,7 +180,7 @@ kubectl -n tracebloc logs -l tracebloc.io/ingestion-run --tail=-1
 helm uninstall my-dataset --namespace tracebloc
 ```
 
-Removes the chart's ConfigMap + hook Job. The shared `ingestor` ServiceAccount is owned by the parent `tracebloc/client` release (as of 0.2.0) and stays put for other ingestor releases in the namespace. Does **not** remove the running ingestor Job, its outputs, or the metadata posted to the backend — those are owned by jobs-manager and the cluster respectively.
+Removes the release record. The chart's ConfigMap and hook Job are hook resources, which Helm does not delete: the Job goes 10 minutes after it finished, and `ConfigMap/<release>-config` stays until you delete it (`kubectl -n tracebloc delete configmap my-dataset-config`). A leftover ConfigMap does not affect a reinstall under the same name, which gets a new idempotency key and starts a new run. The shared `ingestor` ServiceAccount is owned by the parent `tracebloc/client` release (as of 0.2.0) and stays put for other ingestor releases in the namespace. Does **not** remove the running ingestor Job, its outputs, or the metadata posted to the backend — those are owned by jobs-manager and the cluster respectively.
 
 To cancel an in-flight run, work with jobs-manager directly:
 

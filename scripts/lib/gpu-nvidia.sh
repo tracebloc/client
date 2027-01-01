@@ -22,13 +22,13 @@ _nvidia_driver_pkg_pick() {
 # skips the toolkit and there is no reboot flow: the install goes on CPU-only.
 # A "drivers installed, reboot" over nothing installed only led to
 # a reboot, still no driver, and the same again on the next run. COMMAND, when the
-# installer knows it, is the exact install to run by hand, said with sudo before it.
+# installer knows it, is the exact install to run by hand, said with one sudo before it.
 _nvidia_driver_not_installed() {
   local _rerun="this installer"
   [[ -n "${TB_PREPARE_HOST_RUN:-}" ]] && _rerun="prepare-host"
   warn "The NVIDIA driver was NOT installed: ${1}. This install continues in CPU mode."
   if [[ -n "${2:-}" ]]; then
-    hint "To use the GPU, install the NVIDIA driver yourself: sudo ${2}, reboot, then re-run ${_rerun}."
+    hint "To use the GPU, install the NVIDIA driver yourself: sudo ${2#sudo }, reboot, then re-run ${_rerun}."
   else
     hint "To use the GPU, install the NVIDIA driver for your distribution yourself, then re-run ${_rerun}."
   fi
@@ -80,24 +80,31 @@ _nvidia_host_is_desktop() {
   [[ "${target%%$'\n'*}" == graphical.target ]]
 }
 
-# _nvidia_driver_went_in NAME... -- 0 when one of the drivers NAME (ubuntu-drivers'
-# spelling, `595-open`, `580-server`, `575`) is on this machine after the install step:
-# dpkg holds exactly its package, nvidia-driver-NAME, or the
-# nvidia-headless(-no-dkms)-NAME that `ubuntu-drivers install --gpgpu` puts in; or the
+# _nvidia_driver_pkg_in NAME... -- 0 when dpkg holds the package of one of the drivers
+# NAME (ubuntu-drivers' spelling, `595-open`, `580-server`, `575`): exactly
+# nvidia-driver-NAME, or the nvidia-headless(-no-dkms)-NAME that
+# `ubuntu-drivers install --gpgpu` puts in.
+_nvidia_driver_pkg_in() {
+  local pkgs name
+  has dpkg-query || return 1
+  # dpkg-query exits 1 when one pattern matches nothing, after printing what the other
+  # matched: the output is the answer, never the code.
+  pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'nvidia-driver-*' 'nvidia-headless-*' 2>/dev/null || true)"
+  for name in "$@"; do
+    if grep -Eq "^ii +nvidia-(driver|headless|headless-no-dkms)-${name}\$" <<<"$pkgs"; then return 0; fi
+  done
+  return 1
+}
+
+# _nvidia_driver_went_in NAME... -- 0 when one of the drivers NAME is on this machine
+# after the install step: its package (_nvidia_driver_pkg_in), or the
 # kernel's nvidia module is of NAME's series. `ubuntu-drivers install` exits 0 on "No
 # drivers found for installation", so its exit code never says a
 # driver went in; and an older driver already on the machine (a 535 not loaded) is not
 # the one just asked for, so any other series is no answer either.
 _nvidia_driver_went_in() {
-  local pkgs="" name ver=""
-  if has dpkg-query; then
-    # dpkg-query exits 1 when one pattern matches nothing, after printing what the other
-    # matched: the output is the answer, never the code.
-    pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'nvidia-driver-*' 'nvidia-headless-*' 2>/dev/null || true)"
-    for name in "$@"; do
-      if grep -Eq "^ii +nvidia-(driver|headless|headless-no-dkms)-${name}\$" <<<"$pkgs"; then return 0; fi
-    done
-  fi
+  local name ver=""
+  if _nvidia_driver_pkg_in "$@"; then return 0; fi
   if has modinfo; then
     ver="$(modinfo -F version nvidia 2>/dev/null)" || ver=""
     for name in "$@"; do
@@ -124,6 +131,76 @@ _nvidia_ubuntu_drivers_install() {
   tb_root ubuntu-drivers install "nvidia:${1}"
 }
 
+# _nvidia_utils_install NAME -- nvidia-smi for the headless driver NAME (`580-server`,
+# `615-server-open`). `ubuntu-drivers install --gpgpu` puts in nvidia-headless-no-dkms-NAME,
+# which does not pull in the package nvidia-smi is in, nvidia-utils; the -open drivers
+# share it with the others. Returns 1, said, when it did not install.
+_nvidia_utils_install() {
+  local pkg="nvidia-utils-${1%-open}" _rerun="the installer"
+  if [[ -n "${TB_PREPARE_HOST_RUN:-}" ]]; then _rerun="prepare-host"; fi
+  log "Installing ${pkg}: nvidia-smi for the NVIDIA driver ${1}."
+  if $PM_INSTALL "$pkg"; then return 0; fi
+  warn "${pkg} did not install, so nvidia-smi is missing and the installer can't check this GPU."
+  hint "To use the GPU, install it yourself: sudo apt-get install ${pkg}, then re-run ${_rerun}."
+  return 1
+}
+
+# _nvidia_smi_missing_for -- prints the installed headless driver whose nvidia-smi is
+# missing (_nvidia_utils_install's NAME, without -open), or nothing: nvidia-smi is there,
+# or no such driver is. Of several, the one of the kernel module's series, else the newest.
+_nvidia_smi_missing_for() {
+  local pkgs ver=""
+  if has nvidia-smi || ! has dpkg-query; then return 0; fi
+  pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'nvidia-headless-*' 2>/dev/null || true)"
+  if has modinfo; then ver="$(modinfo -F version nvidia 2>/dev/null)" || ver=""; fi
+  # `hi` is an installed package on hold (apt-mark hold).
+  awk -v series="${ver%%.*}" '
+    $1 ~ /^[ih]i$/ && $2 ~ /^nvidia-headless-(no-dkms-)?[0-9]+(-server)?(-open)?$/ {
+      name = $2; sub(/^nvidia-headless-(no-dkms-)?/, "", name); sub(/-open$/, "", name)
+      n = name; sub(/-.*/, "", n); key = n + (n + 0 == series + 0 ? 100000 : 0)
+      if (key > best) { best = key; pick = name }
+    }
+    END { if (pick != "") print pick }' <<<"$pkgs"
+}
+
+# _nvidia_driver_loaded_setup -- the kernel runs the NVIDIA driver and nvidia-smi does not
+# answer. No driver is installed over it. A headless driver gets its missing nvidia-smi,
+# which needs no reboot, and detect_gpu then judges the GPU: 0 when it is kept. Else 1, CPU
+# mode, said: what cannot be read is `unreadable` (_nvidia_gpu_floor_gate).
+_nvidia_driver_loaded_setup() {
+  local name
+  name="$(_nvidia_smi_missing_for)"
+  if [[ -n "$name" ]]; then
+    $PM_UPDATE || log "The package index refresh failed; asking for nvidia-utils from the index already here."
+    # A failure is said there; the gate below then gives the CPU-mode verdict.
+    _nvidia_utils_install "$name" || true
+    if tb_root_planning; then return 0; fi
+  fi
+  if has nvidia-smi && _gpu_smi &>/dev/null; then detect_gpu; fi
+  if ! $NVIDIA_DRIVER_OK; then
+    _nvidia_gpu_floor_gate "" ""
+    hint "The NVIDIA driver is loaded, so it was not installed again. If nvidia-smi reports a driver/library version mismatch, reboot first."
+    return 1
+  fi
+  if _gpu_floor_skips; then return 1; fi
+  return 0
+}
+
+# _nvidia_driver_not_loaded NAME... -- 0, said, when the package of a driver NAME, which the
+# install step is about to ask for, is already here. The kernel does not run it, and asking
+# again installs nothing: that sent every re-run on a machine whose driver never loads
+# (Secure Boot) to another reboot. The caller stays in CPU mode.
+_nvidia_driver_not_loaded() {
+  local name _rerun="the installer"
+  if ! _nvidia_driver_pkg_in "$@"; then return 1; fi
+  if [[ -n "${TB_PREPARE_HOST_RUN:-}" ]]; then _rerun="prepare-host"; fi
+  name="$(_nvidia_smi_missing_for)"
+  if [[ -n "$name" ]]; then _nvidia_utils_install "$name" || true; fi
+  warn "The NVIDIA driver ${1} is installed but not loaded, so it was not installed again. This install continues in CPU mode."
+  hint "To use the GPU, reboot, then re-run ${_rerun}. If you already rebooted, the driver does not load: look for the reason in 'sudo dmesg | grep -i nvidia' (Secure Boot is a common one)."
+  return 0
+}
+
 # _nvidia_reboot_asked -- asks whether to reboot now: true for y or yes. Enter, n or
 # no, no terminal (unattended, as TRACEBLOC_SKIP_REBOOT_PROMPT) and a failed read are
 # no; any other answer is asked again. It reads the terminal, never stdin: under
@@ -143,16 +220,19 @@ _nvidia_reboot_asked() {
 }
 
 # install_nvidia_drivers -- returns 0 when the driver is loaded or went in (then the
-# reboot flow), 1 when it did not (_nvidia_driver_not_installed). Its caller runs it as
-# an `if` condition, where `set -e` is off, so every install below is checked by hand.
+# reboot flow), 1 when it did not (_nvidia_driver_not_installed) or the driver that is
+# here cannot be used (_nvidia_driver_loaded_setup, _nvidia_driver_not_loaded). Its caller
+# runs it as an `if` condition, where `set -e` is off, so every install below is checked
+# by hand.
 install_nvidia_drivers() {
   if $NVIDIA_DRIVER_OK; then
     success "NVIDIA drivers loaded."
     return
   fi
+  if _nvidia_kernel_module_loaded; then _nvidia_driver_loaded_setup; return; fi
 
   log "Installing NVIDIA drivers..."
-  warn "NVIDIA GPU detected but drivers are missing — installing now..."
+  warn "NVIDIA GPU detected but no driver is loaded — setting one up now..."
 
   # The floor's series (facts.env NVIDIA_DRIVER_FLOOR_LINUX). The package is the
   # newest the archive lists at or above it; when it lists none, the newest it
@@ -176,7 +256,7 @@ install_nvidia_drivers() {
     return 1
   fi
   if ! $PM_UPDATE; then
-    if has ubuntu-drivers; then cmd="ubuntu-drivers install --gpgpu nvidia:${floor_series}-server"; fi
+    if has ubuntu-drivers; then cmd="$(_nvidia_driver_update_cmd "$floor_series")"; fi
     _nvidia_driver_not_installed "the package index refresh failed" "$cmd"
     return 1
   fi
@@ -197,6 +277,7 @@ install_nvidia_drivers() {
     if [[ -n "$offered" ]]; then
       series="${offered%%-*}"
       want=("$offered")
+      if _nvidia_driver_not_loaded "$offered"; then return 1; fi
       log "ubuntu-drivers offers nvidia:${offered} for this GPU (${mode} machine); installing it."
       if (( series < floor_series )); then
         warn "No NVIDIA driver ${floor_series} or newer is offered for this GPU — installing nvidia:${offered}, older than the driver tracebloc's GPU training images need (CUDA 13), so GPU training will not work on it: update it to ${floor_series} or newer when one is available, then re-run the installer."
@@ -212,6 +293,7 @@ install_nvidia_drivers() {
         fi
       fi
       series="${pkg#nvidia-driver-}"; series="${series%%-*}"; series="${series:-$floor_series}"
+      if _nvidia_driver_not_loaded "$series" "${series}-server" "${pkg#nvidia-driver-}"; then return 1; fi
       # The first ask's errors stay on the screen and in the log: a
       # series it does not offer is said, not swallowed. `tried` names each ask, `cmd`
       # the last one (the hint's command), `want` the drivers they put in.
@@ -235,6 +317,9 @@ install_nvidia_drivers() {
     if [[ -z "$failed" ]] && ! tb_root_planning && ! _nvidia_driver_went_in ${want[@]+"${want[@]}"}; then
       failed="no NVIDIA driver package is installed after ${tried}"
     fi
+    # `cmd` is the ask that put the driver in. A failure here is said, and is no failed
+    # driver install: the run after the reboot asks again (_nvidia_driver_loaded_setup).
+    if [[ -z "$failed" && "$cmd" == *"--gpgpu nvidia:"* ]]; then _nvidia_utils_install "${cmd##*nvidia:}" || true; fi
   elif has dnf; then
     tb_root dnf install -y epel-release 2>/dev/null || true
     # Detect RHEL/CentOS major and arch for correct NVIDIA repo (rhel8/rhel9, x86_64/aarch64)

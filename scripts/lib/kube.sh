@@ -74,7 +74,7 @@ _chart_version() {
   # `set -o pipefail`, the pipeline (this function's last command) returns 1 —
   # which would abort callers that assign it under `set -e` (e.g. diagnose.sh).
   # The version (or empty) has already been emitted to stdout regardless.
-  helm list -n "$ns" 2>/dev/null | grep -oE 'client-[0-9][^[:space:]]*' | head -1 | sed 's/^client-//' || true
+  _bounded 20 helm list -n "$ns" 2>/dev/null | grep -oE 'client-[0-9][^[:space:]]*' | head -1 | sed 's/^client-//' || true
 }
 
 # THE CLIENT'S CORE WORKLOADS, READ FROM THE CLUSTER, NEVER BUILT FROM A NAME
@@ -126,17 +126,25 @@ _client_workloads_from_rows() {
   printf '%s' "$out"
 }
 
+# _client_release_in NS -- the client's Helm release in namespace NS: the one this run found
+# there, whatever its name, else NS, which a fresh install names its release after
+# (scripts/tests/release-name-equals-namespace.sh).
+_client_release_in() {
+  local rel="$1"
+  if [[ "${INSTALLED_CLIENT_NS:-}" == "$1" ]]; then rel="${INSTALLED_CLIENT_RELEASE:-$1}"; fi
+  printf '%s' "$rel"
+}
+
 # _client_workloads NS [TIMEOUT] [RELEASE] — the client's core workload
 # Deployments in namespace NS, as `ROLE NAME` lines in role order (mysql-client,
-# jobs-manager, egress-gate). RELEASE defaults to NS: the installer names the
-# release after the namespace (scripts/tests/release-name-equals-namespace.sh).
+# jobs-manager, egress-gate). RELEASE defaults to NS's (_client_release_in).
 # ONE bounded read (TIMEOUT, default 10s); a failed or unanswered read returns 1,
 # the same as a missing role. custom-columns rather than jsonpath: the retired
 # PowerShell core ran the same argument vector, and Windows PowerShell 5.1
 # mangles an embedded `"` in a native argument.
 _client_workloads() {
   local ns="${1:-${namespace:-default}}" timeout="${2:-10s}" rel="${3:-}" rows
-  [[ -n "$rel" ]] || rel="$ns"
+  [[ -n "$rel" ]] || rel="$(_client_release_in "$ns")"
   rows="$(kubectl get deployment -n "$ns" -l "app.kubernetes.io/instance=${rel}" \
             -o 'custom-columns=APP:.spec.selector.matchLabels.app,NAME:.metadata.name' \
             --no-headers --request-timeout="$timeout" 2>/dev/null)" || return 1
@@ -200,11 +208,11 @@ _resource_monitor_from_rows() {
 
 # _resource_monitor_daemonset NS [TIMEOUT] [RELEASE] — `NAMESPACE NAME` of the
 # resource-monitor DaemonSet of the client in namespace NS, or rc 1. RELEASE
-# defaults to NS, as in _client_workloads. ONE bounded read (TIMEOUT, default
+# defaults as in _client_workloads. ONE bounded read (TIMEOUT, default
 # 10s); custom-columns, as in _client_workloads.
 _resource_monitor_daemonset() {
   local ns="${1:-${namespace:-default}}" timeout="${2:-10s}" rel="${3:-}" rows
-  [[ -n "$rel" ]] || rel="$ns"
+  [[ -n "$rel" ]] || rel="$(_client_release_in "$ns")"
   rows="$(kubectl get daemonset -A -l "app.kubernetes.io/instance=${rel}" \
             -o 'custom-columns=RELNS:.metadata.annotations.meta\.helm\.sh/release-namespace,NS:.metadata.namespace,NAME:.metadata.name,CONTAINERS:.spec.template.spec.containers[*].name' \
             --no-headers --request-timeout="$timeout" 2>/dev/null)" || return 1

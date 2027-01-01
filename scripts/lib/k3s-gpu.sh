@@ -348,7 +348,7 @@ _native_k3s_gpu_wire() {
   esac
   if [[ -n "$why" ]]; then
     log "native k3s: ${why}; restarting k3s once so it finds the NVIDIA runtime."
-    tb_root systemctl restart k3s || error "k3s did not restart to pick up the NVIDIA runtime. 'sudo journalctl -u k3s' says why; it's safe to re-run this installer."
+    _native_k3s_systemctl restart || error "k3s did not restart to pick up the NVIDIA runtime. 'sudo journalctl -u k3s' says why; it's safe to re-run this installer."
     # A second start of k3s, made on purpose: it gets the one wait budget again.
     TB_K3S_WAITED_S=0; TB_K3S_WAIT_T0="$(date +%s)"
     _native_k3s_wait_for_api

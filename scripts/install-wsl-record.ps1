@@ -437,8 +437,9 @@ function Get-InstallerProcessStartedAt {
 # that says "running" the trace of an install that died? $Marker is the parsed file.
 #   - not "running" (a failed install says so itself): not dead.
 #   - a process with the marker's pid and start time (within 2 s: the stamp has whole
-#     seconds): alive. No such process, or one that started at another time (the pid
-#     was reused): dead.
+#     seconds): alive. No such process, one that has exited (Windows lists a killed
+#     process while a handle to it is open), or one that started at another time (the
+#     pid was reused): dead.
 #   - the process cannot be read, or the marker has no pid or process_started_at:
 #     dead once started_at is more than 2 h old ($MarkerStaleAfterHours).
 #   - a started_at that cannot be read: not dead.
@@ -463,6 +464,7 @@ function Test-InstallMarkerDead {
     $proc = Get-Process -Id $markerPid -ErrorAction SilentlyContinue
     if (-not $proc) { return $true }
     try {
+      if ($proc.HasExited) { return $true }
       $actual = $proc.StartTime.ToUniversalTime()
       return ([Math]::Abs(($actual - $expected).TotalSeconds) -gt 2)
     } catch { }   # the process is there but its start time is not readable: fall back to the age

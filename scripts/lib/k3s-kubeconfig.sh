@@ -140,10 +140,12 @@ _native_k3s_persist_kubeconfig() {
 # before anything is written if it would change it. The file is written by this (the
 # daily user's) process, mode 0600, so the user owns it; k3s's own copy stays root's.
 #
-# Merged by `$TB_K3S_BIN_PATH kubectl config view --flatten` with the RENAMED file FIRST in
+# Merged by `$TB_K3S_BIN_PATH kubectl config view --raw` with the RENAMED file FIRST in
 # KUBECONFIG: the first file wins a conflict, so a re-install's fresh credentials
 # replace the previous install's. The renamed file's current-context is dropped first,
-# so the user's file decides it.
+# so the user's file decides it. --raw, never --flatten: k3s's entry carries its data
+# inline, and --flatten reads every file the USER's entries name, so one removed
+# certificate failed the merge on every run, and it copied their keys into this file.
 #
 # SRC, when given, is a k3s.yaml this user already holds, read without sudo: the macOS
 # node's copy, which mac-container.sh fetches from the node. There the Mac has no k3s
@@ -188,7 +190,7 @@ _native_k3s_merge_kubeconfig() {
   mkdir -p "$(dirname "$target")" \
     || { rm -rf "$td"; error "native k3s: couldn't create $(dirname "$target")."; }
   # set-u-safe: kc is seeded with the kubectl in both branches
-  KUBECONFIG="${td}/added.yaml:${target}" "${kc[@]}" config view --flatten > "${td}/merged.yaml" \
+  KUBECONFIG="${td}/added.yaml:${target}" "${kc[@]}" config view --raw > "${td}/merged.yaml" \
     || { rm -rf "$td"; error "native k3s: couldn't merge the k3s kubeconfig into ${target}."; }
   # set-u-safe: kc is seeded with the kubectl in both branches
   after="$(_native_k3s_current_context "${td}/merged.yaml" "${kc[@]}")" \
@@ -227,6 +229,17 @@ TB_K3S_WAIT_T0=0
 _native_k3s_budget_left() {
   (( TB_K3S_WAIT_T0 > 0 )) || TB_K3S_WAIT_T0="$(date +%s)"
   (( TB_K3S_WAITED_S < $1 )) && (( $(date +%s) - TB_K3S_WAIT_T0 < $1 ))
+}
+
+# _native_k3s_systemctl start|restart -- that verb on k3s, as root, bounded: the unit has
+# TimeoutStartSec=0, so systemd itself waits for ever on a k3s stuck in `activating`. The
+# bound is the one install.sh's own start gets (_native_k3s_run_install_script). Ends the
+# run when it is spent; any other failure is returned, for the caller to say.
+_native_k3s_systemctl() {
+  local rc=0 secs="${TRACEBLOC_K3S_START_TIMEOUT:-600}"
+  _bounded_root "$secs" systemctl "$1" k3s || rc=$?
+  [[ "$rc" -ne 124 ]] || error "k3s did not finish starting within ${secs}s ('systemctl $1 k3s' was still waiting). 'sudo systemctl status k3s' and 'sudo journalctl -u k3s' say why; it's safe to re-run this installer, which waits again on a k3s that is still starting. On a slow machine, extend the wait with TRACEBLOC_K3S_START_TIMEOUT=<seconds>."
+  return "$rc"
 }
 
 # _native_k3s_kubectl_on CTX ARGS... -- kubectl on this k3s: on context CTX, by name,
@@ -340,6 +353,18 @@ _native_k3s_wait_for_api() {
 # stop-and-check gate (assess.sh) both ask it.
 _native_k3s_files_here() {
   [[ -f "$TB_KUBELET_CONFIG_K3S_PATH" && -f "$TB_K3S_UNINSTALL_PATH" ]]
+}
+
+# _native_k3s_up_or_starting -- 0 when k3s has a process now: running, or in the start
+# itself (`activating`, SubState start*). A crash loop's wait between two attempts reads
+# `activating` too (SubState auto-restart), with no process to hold a port: 1, as is a
+# state this run cannot read.
+_native_k3s_up_or_starting() {
+  local state sub
+  if state="$(_native_k3s_run_state)"; then return 0; fi
+  [[ "$state" == activating ]] || return 1
+  sub="$(_bounded 10 systemctl show k3s -p SubState --value 2>/dev/null)" || return 1
+  [[ "$sub" == start* ]]
 }
 
 # _native_k3s_live_probe -- whether a tracebloc native k3s is set up on this

@@ -232,24 +232,16 @@ _assess_release_pending() {
   [[ -n "$_out" ]]
 }
 
-# _assess_release_client_env REL NS — echo the stage (stg|prod) the release
-# was installed for: its stored env.TRACEBLOC_ENV, else env.CLIENT_ENV, else prod,
-# reduced through tb_client_env as the chart's tracebloc.clientEnv does. Returns 1
-# when the values can't be read. Read-only and bounded.
+# _assess_release_client_env REL NS — echo the stage (stg|prod) the release was installed for:
+# its stored env.TRACEBLOC_ENV, else env.CLIENT_ENV, else prod, reduced as the chart's
+# tracebloc.clientEnv does. Returns 1 when the values can't be read. Read-only and bounded.
 _assess_release_client_env() {
   local rel="$1" ns="$2" raw
   # The stored values hold clientPassword and the chart's other secrets: read inside
-  # the pipe, never held, so a trace shows only the stage. pipefail: a helm that
-  # fails returns 1. The awk reads to EOF, so helm is never SIGPIPE'd.
-  raw="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$rel" -n "$ns" 2>/dev/null </dev/null | awk '
-    /^[^[:space:]#]/ { in_env = ($0 ~ /^env:/); next }
-    in_env && /^[[:space:]]+(TRACEBLOC_ENV|CLIENT_ENV):/ {
-      k=$1; sub(/:$/, "", k); v=$0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/["\047[:space:]]/, "", v)
-      if (v != "") val[k] = v
-    }
-    END { print (val["TRACEBLOC_ENV"] != "" ? val["TRACEBLOC_ENV"] : val["CLIENT_ENV"]) }')" || return 1
-  raw="$(tb_client_env "${raw:-prod}")"
-  printf '%s' "${raw:-prod}"
+  # the pipe, never held, so a trace shows only the stage. pipefail: a failed helm returns 1.
+  raw="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$rel" -n "$ns" 2>/dev/null </dev/null | _values_client_env)" || return 1
+  [[ "$raw" != "?" ]] || return 1
+  tb_client_env "${raw:-prod}"
 }
 
 # _assess_credential_rejected NS — true only when tracebloc DEFINITELY refuses the
@@ -295,7 +287,7 @@ _tb_untraced__assess_credential_rejected() {
 # caller degrades it, and the normal flow's step e writes this run's CPU-only
 # GPU_REQUESTS / GPU_LIMITS.
 # Values that cannot be read are NOT a reason to reinstall a healthy machine: false.
-# Read-only and bounded. The release is named after its namespace.
+# Read-only and bounded. The release is the one found in NS (_client_release_in).
 _assess_gpu_request_unsupported() {
   local _ns="$1" _gpu='amd' _re='^[[:space:]]*(TRACEBLOC_)?GPU_(REQUESTS|LIMITS):[[:space:]]*"?'
   [[ -n "$_ns" ]] || return 1
@@ -306,7 +298,7 @@ _assess_gpu_request_unsupported() {
   # inside the pipe, never held, so a trace shows no value. pipefail: a helm that
   # fails is false. `grep -c`, not -q: it reads to EOF, so helm is never SIGPIPE'd.
   ( set -o pipefail
-    _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$_ns" -n "$_ns" 2>/dev/null </dev/null \
+    _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$(_client_release_in "$_ns")" -n "$_ns" 2>/dev/null </dev/null \
       | grep -Ec "${_re}${_gpu}\.com/gpu" >/dev/null )
 }
 
@@ -318,21 +310,29 @@ _assess_stage_label() {
   esac
 }
 
-# _assess_stage_mismatch NS — true when the release in NS was installed for another
-# stage than this run's (tb_client_env, unset meaning prod), in either direction; it
-# then sets INSTALL_STATE=refused and ASSESS_STAGE_SEEN="<installed> <this
-# run's>", which assess_existing_install ends the run on. The stage
-# is the release's stored one alone (_assess_release_client_env): the install record
-# carries none. A release whose values cannot be read (a failed or timed-out helm) is
-# refused too, as INSTALL_STATE_REASON=stage-unread: a stage that cannot be compared is
-# no match, or a later read that succeeds would upgrade the other stage's client in place.
+# _assess_run_env — the stage this run installs: with TRACEBLOC_VALUES_FILE the file's, as it
+# reaches helm unchanged (none named is prod), else, or when it cannot be read, the shell's.
+_assess_run_env() {
+  local vf="${TRACEBLOC_VALUES_FILE:-}" raw="?"
+  [[ ! -f "$vf" || ! -r "$vf" ]] || raw="$(_values_client_env <"$vf")" || raw="?"
+  [[ "$raw" != "?" ]] || raw="${TRACEBLOC_ENV:-}"
+  tb_client_env "${raw:-prod}"
+}
+
+# _assess_stage_mismatch NS — true when the release in NS was installed for another stage
+# than this run's (_assess_run_env), in either direction; it then sets INSTALL_STATE=refused
+# and ASSESS_STAGE_SEEN="<installed> <this run's>", which assess_existing_install ends the
+# run on. The release's stage is its stored one alone (_assess_release_client_env): the
+# install record carries none. A release whose values cannot be read (a failed or timed-out
+# helm) is refused too, as INSTALL_STATE_REASON=stage-unread: a stage that cannot be compared
+# is no match, or a later read that succeeds would upgrade the other stage's client in place.
 _assess_stage_mismatch() {
   local ns="$1" rel rel_env run_env
   rel="${2:-${INSTALLED_CLIENT_RELEASE:-$ns}}"
   rel_env="$(_assess_release_client_env "$rel" "$ns")" || {
     INSTALL_STATE="refused"; INSTALL_STATE_REASON="stage-unread"; return 0
   }
-  run_env="$(tb_client_env)"; run_env="${run_env:-prod}"
+  run_env="$(_assess_run_env)"
   [[ "$rel_env" != "$run_env" ]] || return 1
   ASSESS_STAGE_SEEN="$(_assess_stage_label "$rel_env") $(_assess_stage_label "$run_env")"
   INSTALL_STATE="refused"; INSTALL_STATE_REASON="stage-differs"
@@ -389,14 +389,15 @@ _assess_classify_release() {
   fi
 
   # A release of another stage than this run's is read before any healthy or degraded
-  # path; `stage-only` (the --force path) reads nothing else.
+  # path; `stage-only` (the --force path) reads nothing else, and `credential` (the
+  # recheck once step c ran) the credential below and nothing else.
   _assess_stage_mismatch "$ns" && return 0
   [[ "${1:-}" != stage-only ]] || return 0
 
   # A pending-* wedge (killed helm op) usually keeps its prior revision Ready,
   # so it would fast-path to healthy and skip recovery. Degrade so the normal flow
   # runs and _recover_pending_helm_release clears it.
-  if _assess_release_pending "$ns"; then
+  if [[ "${1:-}" != credential ]] && _assess_release_pending "$ns"; then
     INSTALL_STATE="degraded"; INSTALL_STATE_REASON="pending-wedge"
     return 0
   fi
@@ -411,6 +412,7 @@ _assess_classify_release() {
     INSTALL_STATE="degraded"; INSTALL_STATE_REASON="credential-rejected"
     return 0
   fi
+  [[ "${1:-}" != credential ]] || return 0
 
   # Cluster running + release present -> healthy or degraded. Require CERTAINTY on
   # every remaining signal for "healthy"; anything less degrades to the normal
@@ -549,21 +551,28 @@ _assess_k3s_on_context() {   # CTX [MODE]
   _assess_classify_release "${2:-}"
 }
 
-# _assess_forced_stage_check — the one read a --force run keeps, and the one the install
-# repeats once the cluster is up (assess_stage_recheck): the stage of the native k3s
-# release. On Linux through the host's k3s (_assess_classify_k3s); on a Mac through the
-# kube-context of the node in Apple's VM, which has no systemd or k3s files to read first
+# _assess_release_read MODE — one read of the native k3s release, MODE stage-only or
+# credential (_assess_classify_release), into INSTALL_STATE / INSTALL_STATE_REASON. On
+# Linux through the host's k3s (_assess_classify_k3s); on a Mac through the kube-context
+# of the node in Apple's VM, which has no systemd or k3s files to read first
 # (_assess_k3s_pinned). Not the WSL client run, which the cluster run before it assessed.
 # Ends the run on a mismatch or an unreadable stage; a cluster that does not answer is read again by _client_helm_one_client_guard.
-_assess_forced_stage_check() {
+_assess_release_read() {
+  unset INSTALL_STATE INSTALL_STATE_REASON   # what is read here, never an earlier verdict
   [[ "$(tb_wsl_phase 2>/dev/null)" != "client" ]] || return 0
   [[ "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "k3s" ]] || return 0
   case "${OS:-$(uname -s 2>/dev/null)}" in
-    Linux)  _assess_classify_k3s stage-only ;;
-    Darwin) INSTALL_STATE="fresh"; _assess_k3s_pinned stage-only ;;
+    Linux)  _assess_classify_k3s "$1" ;;
+    Darwin) INSTALL_STATE="fresh"; _assess_k3s_pinned "$1" ;;
     *)      return 0 ;;
   esac
   [[ "${INSTALL_STATE:-}" != refused ]] || _assess_refuse_stage_mismatch
+}
+
+# _assess_forced_stage_check — the one read the gate keeps under --force and on a Mac: the
+# release's stage.
+_assess_forced_stage_check() {
+  _assess_release_read stage-only
   # A run that did not assess says no reason (the WSL handover reads it), never the read's.
   unset INSTALL_STATE INSTALL_STATE_REASON
   return 0
@@ -575,13 +584,35 @@ _assess_forced_stage_check() {
 # passed it unread, and step c started it: the release is readable now, and a run of the
 # other stage ends here, before anything is written to it. Same reads and refusal as the
 # --force path. A gate that already ended the run on a mismatch never gets here.
+#
+# The credential is judged in the same read, because the gate does not reach it everywhere:
+# not on a Mac, not with --force, not on a k3s that was stopped or did not answer, and not
+# behind an interrupted helm operation. A definite rejection becomes the run's verdict,
+# credential-rejected, which step d and the WSL handover act on. Anything less certain
+# leaves the gate's verdict as it was, so an unverified credential is never rotated. Not
+# judged: one the gate already found rejected, and a machine whose operator supplied the
+# credential, which this run installs and never reissues.
 assess_stage_recheck() {
-  # The gate's verdict (the WSL handover reads it) is the gate's: the recheck leaves it as it was.
-  local saved
+  local saved read=credential rejected=0
   saved="$(declare -p INSTALL_STATE INSTALL_STATE_REASON ASSESS_CHART_HAVE 2>/dev/null)" || true
-  _assess_forced_stage_check
+  if [[ "${INSTALL_STATE_REASON:-}" == credential-rejected ]] \
+     || { declare -F _provisioning_preset >/dev/null 2>&1 && _provisioning_preset; }; then
+    read=stage-only
+  fi
+  _assess_release_read "$read"
+  [[ "${INSTALL_STATE_REASON:-}" != credential-rejected ]] || rejected=1
   unset INSTALL_STATE INSTALL_STATE_REASON ASSESS_CHART_HAVE
   [[ -z "$saved" ]] || eval "${saved//declare -- /}"
+  if [[ "$rejected" == 1 ]]; then
+    INSTALL_STATE="degraded"; INSTALL_STATE_REASON="credential-rejected"
+    log "assess: the credential of the client here is rejected; read once the cluster was running."
+    # The gate's two lines for this reason, kept in its case for installer_assess.v1.json.
+    if [[ "$(tb_wsl_phase 2>/dev/null)" == "cluster" ]]; then
+      info "tracebloc no longer accepts this machine's credential, so it shows offline. This run sets up the cluster; the Windows installer registers this machine after it."
+    else
+      info "tracebloc no longer accepts this machine's credential, so it shows offline — issuing it a new one and reconnecting."
+    fi
+  fi
   return 0
 }
 

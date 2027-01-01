@@ -84,7 +84,7 @@ function Write-SetupEnd {
   Write-Host ""
   Write-Host "  " -NoNewline; Write-Host $Glyph -ForegroundColor $Color -NoNewline; Write-Host " $Head"
   Write-Host ""
-  foreach ($l in ($Next -split "`n")) { Write-Host "  $l" }
+  foreach ($l in ($Next -split "`n")) { Write-Host $(if ($l) { "  $l" } else { '' }) }
   if ($Command) { Write-Host "    $Command" -ForegroundColor Cyan }
   if (-not $NoLog -and $script:LOG_FILE -and (Test-Path -LiteralPath $script:LOG_FILE)) {
     Write-Host ""
@@ -161,4 +161,28 @@ function Set-ConsoleInputEncoding {
 function Test-BootstrapCanPrompt {
   try { return ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) }
   catch { return $false }
+}
+
+# HTTPS_PROXY as Invoke-WebRequest's and Invoke-RestMethod's arguments, none when it is not
+# set: http:// where it names no scheme, and its login, which .NET ignores in the URL, as
+# -ProxyCredential. A value that is no address throws, without repeating it. The CLI's
+# install child runs these two on one line (Get-CliInstallCommand), so in them: no double
+# quote, no comment, and a ';' after each statement.
+function Get-HostProxyArgs {
+  $a = @{};
+  if ($env:HTTPS_PROXY) {
+    $u = [Net.WebProxy]::new([string]$env:HTTPS_PROXY).Address;
+    $a.Proxy = $u.GetComponents([UriComponents]::SchemeAndServer, [UriFormat]::UriEscaped);
+    $name, $word = $u.UserInfo -split ':', 2 | ForEach-Object { [Uri]::UnescapeDataString($_) };
+    if ($name) { $a.ProxyCredential = [pscredential]::new($name, [Net.NetworkCredential]::new('', [string]$word).SecurePassword) };
+  };
+  return $a;
+}
+# The same proxy for a .NET request, or $null.
+function Get-HostWebProxy {
+  $a = Get-HostProxyArgs;
+  if (-not $a.Proxy) { return $null };
+  $p = [Net.WebProxy]::new([string]$a.Proxy);
+  if ($a.ProxyCredential) { $p.Credentials = $a.ProxyCredential.GetNetworkCredential() };
+  return $p;
 }

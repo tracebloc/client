@@ -154,7 +154,7 @@ tracebloc.io/seal-check-name: {{ .name | quote }}
 {{/*
   tracebloc.resourceMonitorEnabled — the SINGLE reader of "is the resource-monitor
   on", coalescing the two value shapes during the alias window
-  (remove_by: 2026-12-31):
+  (remove_by: 2027-06-30):
 
     legacy scalar   resourceMonitor: <bool>
     new object      resourceMonitor.enabled: <bool>   (D2: <component>.enabled)
@@ -193,7 +193,7 @@ tracebloc.io/seal-check-name: {{ .name | quote }}
   A HELPER RATHER THAN AN INLINE LOOKUP, for the same reason
   tracebloc.resourceMonitorEnabled is one: `resourceMonitor` is still accepted
   in its legacy SCALAR form (`resourceMonitor: true`, alias window
-  remove_by: 2026-12-31), and a bool has no fields. The obvious nil-guard,
+  remove_by: 2027-06-30), and a bool has no fields. The obvious nil-guard,
   `(default dict .Values.resourceMonitor).hostStoragePath`, does NOT cover that
   case -- `default` substitutes only when a value is EMPTY, and `true` is not
   empty -- so it renders "can't evaluate field hostStoragePath in type bool" and
@@ -951,7 +951,7 @@ http://egress-gate.{{ .Release.Namespace }}.svc:8888
 {{- $read := list "TRACEBLOC_HTTP_PROXY_HOST" "TRACEBLOC_HTTP_PROXY_PORT" "TRACEBLOC_HTTP_PROXY_USERNAME" "TRACEBLOC_HTTP_PROXY_PASSWORD" "HTTP_PROXY_HOST" "HTTP_PROXY_PORT" "HTTP_PROXY_USERNAME" "HTTP_PROXY_PASSWORD" "HTTPS_PROXY" "https_proxy" "HTTP_PROXY" "http_proxy" "ALL_PROXY" "all_proxy" "NO_PROXY" "no_proxy" -}}
 {{- range $key, $value := .Values.env -}}
 {{- if and (has $key $read) (not (has $key $owned)) $value }}
-{{ include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env) | trim }}
+{{ include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env "root" $) | trim }}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -2983,7 +2983,7 @@ true
   and chart-env-vocabulary.sh; TRACEBLOC_ENV="" gets the identical treatment,
   not the stricter "present-but-blank fails validation" some other
   readers use, because that would change an existing, tested contract).
-  remove_by: 2026-12-31, after which only TRACEBLOC_ENV is read.
+  remove_by: 2027-06-30, after which only TRACEBLOC_ENV is read.
 */}}
 {{- define "tracebloc.clientEnv" -}}
 {{- $envVals := default dict .Values.env -}}
@@ -3102,9 +3102,40 @@ Usage: {{ include "tracebloc.ingestorPinLabel" (dict "root" $ "key" "version") }
 {{- end }}
 
 {{/*
+tracebloc.rawProxyLogin — the env.HTTP_PROXY_* login keys that hold a character
+which ends or splits the login part of a URL (@ / # ?, and : in the username), so
+were not URL-encoded. Empty when both are fine or no proxy login is rendered.
+Names the KEYS only, never a value: one is a password.
+*/}}
+{{- define "tracebloc.rawProxyLogin" -}}
+{{- $env := default dict .Values.env -}}
+{{- $raw := list -}}
+{{- if and $env.HTTP_PROXY_HOST $env.HTTP_PROXY_USERNAME -}}
+{{-   if regexMatch "[@/#?:]" (toString $env.HTTP_PROXY_USERNAME) -}}{{- $raw = append $raw "env.HTTP_PROXY_USERNAME" -}}{{- end -}}
+{{-   if regexMatch "[@/#?]" (toString ($env.HTTP_PROXY_PASSWORD | default "")) -}}{{- $raw = append $raw "env.HTTP_PROXY_PASSWORD" -}}{{- end -}}
+{{- end -}}
+{{- join " and " $raw -}}
+{{- end -}}
+
+{{/*
+tracebloc.assertProxyLoginEncoded — refuse an INSTALL whose proxy login is not
+URL-encoded. An upgrade is never refused: a release that already stores a raw
+value would fail every auto-upgrade tick, so NOTES.txt warns there instead.
+Never encode the login here: the installer stores the encoded form, and encoding
+it again would break a working proxy.
+*/}}
+{{- define "tracebloc.assertProxyLoginEncoded" -}}
+{{- $raw := include "tracebloc.rawProxyLogin" . -}}
+{{- if and $raw .Release.IsInstall -}}
+{{-   fail (printf "%s must be URL-encoded: it holds a character that breaks the proxy address (one of @ / # ?, or : in the username). Write @ as %%40, / as %%2F, # as %%23, ? as %%3F and : as %%3A, and a literal %% as %%25." $raw) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 tracebloc.proxyEnv — corporate-proxy env for egress-needing workloads.
 Derives HTTP(S)_PROXY + an auto-augmented NO_PROXY from .Values.env.HTTP_PROXY_*
 so workload pods can reach the backend / registries through a corporate proxy.
+A URL with a login comes from the proxy-login Secret (_proxy-login.tpl).
 Renders nothing when HTTP_PROXY_HOST is unset (non-proxy installs unchanged).
 NO_PROXY always carries the cluster-internal ranges so in-cluster + MySQL
 traffic never traverses the proxy (mirrors scripts/lib/cluster.sh defaults).
@@ -3113,25 +3144,16 @@ Usage inside a container's env: list:
 */}}
 {{- define "tracebloc.proxyEnv" -}}
 {{- if .Values.env.HTTP_PROXY_HOST }}
-{{- $host := .Values.env.HTTP_PROXY_HOST -}}
-{{- $port := .Values.env.HTTP_PROXY_PORT | default "" -}}
-{{- $user := .Values.env.HTTP_PROXY_USERNAME | default "" -}}
-{{- $pass := .Values.env.HTTP_PROXY_PASSWORD | default "" -}}
-{{- $hostport := $host -}}
-{{- if $port }}{{- $hostport = printf "%s:%v" $host $port -}}{{- end -}}
-{{- $cred := "" -}}
-{{- if $user }}{{- $cred = printf "%s:%s@" $user $pass -}}{{- end -}}
-{{- $url := printf "http://%s%s" $cred $hostport -}}
 {{- $noProxy := "localhost,127.0.0.1,0.0.0.0,169.254.169.254,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,.svc,.svc.cluster.local,.cluster.local" -}}
 {{- with .Values.env.NO_PROXY }}{{- $noProxy = printf "%s,%s" . $noProxy -}}{{- end }}
 - name: HTTP_PROXY
-  value: {{ $url | quote }}
+  {{- include "tracebloc.proxyUrlSource" . | nindent 2 }}
 - name: HTTPS_PROXY
-  value: {{ $url | quote }}
+  {{- include "tracebloc.proxyUrlSource" . | nindent 2 }}
 - name: http_proxy
-  value: {{ $url | quote }}
+  {{- include "tracebloc.proxyUrlSource" . | nindent 2 }}
 - name: https_proxy
-  value: {{ $url | quote }}
+  {{- include "tracebloc.proxyUrlSource" . | nindent 2 }}
 - name: NO_PROXY
   value: {{ $noProxy | quote }}
 - name: no_proxy
@@ -3674,7 +3696,7 @@ case-insensitive, whitespace-stripped). Unset, empty or anything else is off.
 tracebloc.envPassthroughEntry -- ONE `.Values.env` passthrough entry for the
 jobs-manager containers, rendered under its TRACEBLOC_ canonical where the name
 has one.
-Usage: {{ include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env) }}
+Usage: {{ include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env "root" $) }}
 The caller keeps its own exclusion list; this renders only what passed it.
 
 WHY THE PASSTHROUGH RENDERS THE CANONICAL. The chart renders the canonical, and
@@ -3753,12 +3775,12 @@ derives the pairs from the render and fails on one missing here.
 {{- end -}}
 {{- if not $legacy }}
 - name: {{ $key }}
-  value: {{ .value | quote }}
+  {{- include "tracebloc.passthroughSource" . | nindent 2 }}
 {{- else -}}
 {{-   $canon := printf "TRACEBLOC_%s" (trimPrefix "TB_" $legacy) -}}
 {{-   if or (eq $key $canon) (not (get .env $canon)) }}
 - name: {{ $canon }}
-  value: {{ .value | quote }}
+  {{- include "tracebloc.passthroughSource" . | nindent 2 }}
 {{-   end }}
 {{- end }}
 {{- end }}

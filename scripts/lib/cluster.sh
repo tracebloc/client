@@ -140,17 +140,23 @@ _tb_untraced__node_proxy_env() {
 # root-cause-free "an image couldn't be pulled". When the operator supplies the
 # CA bundle we hand it to the node and point containerd at it per-registry.
 
-# The registries the cluster pulls from; behind a break-and-inspect proxy each
-# needs the corporate CA to validate the intercepted cert.
-TRACEBLOC_CA_REGISTRIES=(docker.io registry-1.docker.io auth.docker.io ghcr.io)
+# The public registries the cluster pulls from; behind a break-and-inspect proxy each
+# needs the corporate CA to validate the intercepted cert. cluster.bats holds the list
+# to every registry the rendered chart names.
+TRACEBLOC_CA_REGISTRIES=(docker.io registry-1.docker.io auth.docker.io ghcr.io nvcr.io)
 
-# Print a containerd registries.yaml that points every registry in TRACEBLOC_CA_REGISTRIES
-# at the CA file $1 -- the path containerd reads it from, on the host on native k3s.
+# Print a containerd registries.yaml that points every registry in TRACEBLOC_CA_REGISTRIES,
+# and the mirror TRACEBLOC_IMAGE_REGISTRY names, at the CA file $1 -- the path containerd
+# reads it from, on the host on native k3s. The mirror is its bare host[:port], as containerd
+# matches it, once. Anything else is left out: k3s reads "*" as every registry.
 # Pure: the writer (k3s-config.sh's _native_k3s_write_config) owns where it lands.
 _render_registries_config() {
-  local node_ca="$1" host
+  local node_ca="$1" host mirror="${TRACEBLOC_IMAGE_REGISTRY:-}" re='^[A-Za-z0-9.-]+(:[0-9]+)?$'
+  local -a hosts=("${TRACEBLOC_CA_REGISTRIES[@]}")  # set-u-safe: TRACEBLOC_CA_REGISTRIES is a file-scope constant
+  mirror="${mirror#*://}"; mirror="${mirror##*@}"; mirror="${mirror%%/*}"
+  if [[ "$mirror" =~ $re && " ${hosts[*]} " != *" ${mirror} "* ]]; then hosts+=("$mirror"); fi  # set-u-safe: hosts was just given TRACEBLOC_CA_REGISTRIES
   echo "configs:"
-  for host in "${TRACEBLOC_CA_REGISTRIES[@]}"; do  # set-u-safe: TRACEBLOC_CA_REGISTRIES is a file-scope constant
+  for host in "${hosts[@]}"; do  # set-u-safe: hosts was just given TRACEBLOC_CA_REGISTRIES
     printf '  "%s":\n    tls:\n      ca_file: "%s"\n' "$host" "$node_ca"
   done
 }

@@ -12,7 +12,7 @@
 #    TRACEBLOC_ALLOW_ARM64=1      proceed on arm64 without checking whether the
 #                                 engine this install gets is the amd64-only one
 #    TRACEBLOC_ALLOW_NETWORK_FS=1 proceed when the data dir is on NFS/CIFS/SMB (DB may corrupt)
-#    PF_MIN_MEM_GB / PF_MIN_CPU / PF_MIN_DISK_GB   lower the hard floors (CI / odd sites)
+#    TRACEBLOC_PF_MIN_MEM_GB / _MIN_CPU / _MIN_DISK_GB   lower the hard floors (CI / odd sites)
 #
 #  This file is side-effect-safe to source (defaults + function defs only).
 #  The disk and storage checks (_pf_disk, _pf_storage_type, early_data_dir_guard)
@@ -34,8 +34,8 @@ declare -F _tb_trace_on >/dev/null 2>&1 || _tb_trace_on() { :; }
 # measured records under scripts/spec/node-reservation/, so no figure is typed
 # here. 16 GiB is recommended to train locally (a job's limit is ~8 GiB+).
 # Settings naming: each PF_* threshold below is overridable as
-# TRACEBLOC_PF_* -- a non-empty canonical wins, else the legacy PF_* (remove_by
-# 2026-12-31), else the default -- resolved into the PF_* variable this file reads.
+# TRACEBLOC_PF_* -- a non-empty canonical wins, else the legacy PF_* (settings.sh's
+# tb_warn_old_settings names it), else the default -- resolved into the PF_* variable this file reads.
 if [[ -n "${TRACEBLOC_PF_MIN_DISK_GB:-}" ]]; then PF_MIN_DISK_GB="$TRACEBLOC_PF_MIN_DISK_GB"; fi
 PF_MIN_DISK_GB="${PF_MIN_DISK_GB:-10}"     # hard-fail below this (Linux) — base images alone need >5
 if [[ -n "${TRACEBLOC_PF_WARN_DISK_GB:-}" ]]; then PF_WARN_DISK_GB="$TRACEBLOC_PF_WARN_DISK_GB"; fi
@@ -1223,12 +1223,10 @@ _pf_connectivity() {
 
   # Critical: the install cannot succeed without these (image pulls, creds, chart).
   # Entries are "label|url" with an optional third "|strict" field.
-  local criticals=(
-    "Docker Hub (registry-1.docker.io)|https://registry-1.docker.io/v2/"
-    # auth.docker.io is Docker Hub's token endpoint: a network that allows
-    # registry-1 but blocks the token host fails only at in-cluster pull time.
-    "Docker Hub auth (auth.docker.io)|https://auth.docker.io/token"
-    "GitHub Container Registry (ghcr.io)|https://ghcr.io/"
+  local mirror reg_hosts reg_names hub_status=""
+  local -a criticals=()
+  _pf_connectivity_registries
+  criticals+=(
     "tracebloc API (${backend_host})|https://${backend_host}/"
     # The chart repo is probed at its index.yaml, strictly (third field): the site
     # ROOT 404s by design, while the index must exist for `helm repo add`.
@@ -1242,7 +1240,7 @@ _pf_connectivity() {
   # and printed after the line is cleared.
   local -a fails=()
   tb_live_quiet "Checking your internet connection..."
-  for c in "${criticals[@]}"; do  # set-u-safe: criticals is a literal list
+  for c in "${criticals[@]}"; do  # set-u-safe: criticals was just given two literal entries
     label="${c%%|*}"; rest="${c#*|}"; url="${rest%%|*}"
     mode=""; [[ "$rest" == *"|"* ]] && mode="${rest##*|}"
     status="$(_pf_probe_with_retry "$url" "$mode")"
@@ -1251,12 +1249,16 @@ _pf_connectivity() {
       if [[ "$status" == "tls" ]]; then tls_seen=1; fi
     fi
   done
+  # A new k3s pulls its own images from Docker Hub, mirror or not (docs/INSTALL.md).
+  if [[ -n "$mirror" ]] && ! _pf_on_mac_node && _native_k3s_binary_due; then
+    hub_status="$(_pf_probe_with_retry "https://registry-1.docker.io/v2/")"
+  fi
   tb_live_done
 
   if [[ ${#fails[@]} -eq 0 ]]; then
     # Collapsed happy-path line (always shown — this IS the connectivity result,
     # not one of the arch/CPU/RAM/disk lines the summary folds together).
-    log "Connected: tracebloc.io, Docker Hub (registry-1.docker.io), GitHub (ghcr.io)"
+    log "Connected: tracebloc.io, ${reg_names}"
     success "Internet connection verified"
   else
     local ff hosts="" slow="" h tls_n=0 to_n=0 all_tls=0 skew
@@ -1331,21 +1333,55 @@ _pf_connectivity() {
   # A wrong clock is the cause when it is named: the network is not blocked, so no egress or
   # registry-block advice follows it.
   if [[ "$cfail" -gt 0 && "$clock_off" -eq 0 ]]; then
-    _pf_detail hint "Allow HTTPS (443) egress to the host(s) named above — the always-needed set is registry-1.docker.io, auth.docker.io, ghcr.io, ${backend_host}, tracebloc.github.io, plus any tool-download host listed (${tool_hosts}) — or set HTTPS_PROXY if you use a corporate proxy."
+    _pf_detail hint "Allow HTTPS (443) egress to the host(s) named above — the always-needed set is ${reg_hosts}, ${backend_host}, tracebloc.github.io, plus any tool-download host listed (${tool_hosts}) — or set HTTPS_PROXY if you use a corporate proxy."
   fi
-  # when the CONTAINER REGISTRIES themselves are blocked (not just any host),
-  # the images can't be pulled directly at all — surface the mirror / offline options
-  # in plain language instead of leaving the generic egress hint as the only guidance.
-  local ff reg_blocked=0
+  if [[ "$clock_off" -eq 0 ]]; then _pf_registry_hints; fi
+  return 0
+}
+
+# The registries this install pulls from, first among _pf_connectivity's criticals: sets its
+# mirror, criticals, reg_hosts (the egress hint) and reg_names (the Connected line). With
+# TRACEBLOC_IMAGE_REGISTRY set the chart pulls every image from that mirror, so the mirror
+# is probed in place of the public registries. A Mac probes them all: its node image (Docker
+# Hub), kernel and init image (ghcr.io) come from the public registries either way.
+_pf_connectivity_registries() {
+  mirror="$(_pf_proxy_hostport "${TRACEBLOC_IMAGE_REGISTRY:-}")"   # the bare host[:port]
+  if [[ -n "$mirror" ]]; then
+    criticals=("Image mirror (${mirror})|https://${mirror}/v2/")
+    reg_hosts="$mirror"; reg_names="image mirror (${mirror})"
+    _pf_on_mac_node || return 0
+  fi
+  # auth.docker.io is Docker Hub's token endpoint: a network that allows
+  # registry-1 but blocks the token host fails only at in-cluster pull time.
+  criticals+=("Docker Hub (registry-1.docker.io)|https://registry-1.docker.io/v2/" \
+              "Docker Hub auth (auth.docker.io)|https://auth.docker.io/token" \
+              "GitHub Container Registry (ghcr.io)|https://ghcr.io/")
+  reg_hosts="${reg_hosts:+${reg_hosts}, }registry-1.docker.io, auth.docker.io, ghcr.io"
+  reg_names="${reg_names:+${reg_names}, }Docker Hub (registry-1.docker.io), GitHub (ghcr.io)"
+}
+
+# What to do when a registry itself did not answer, read from _pf_connectivity's fails,
+# mirror and hub_status: without the registries the images can't be pulled directly at all,
+# so name the mirror / offline options, or, with a mirror set, what it does not cover.
+_pf_registry_hints() {
+  local ff public_blocked=0 mirror_blocked=0
   for ff in ${fails[@]+"${fails[@]}"}; do
     case "${ff%%|*}" in
-      *registry-1.docker.io*|*auth.docker.io*|*ghcr.io*) reg_blocked=1 ;;
+      "Image mirror ("*) mirror_blocked=1 ;;
+      *registry-1.docker.io*|*auth.docker.io*|*ghcr.io*) public_blocked=1 ;;
     esac
   done
-  if [[ "$reg_blocked" -eq 1 && "$clock_off" -eq 0 ]]; then
+  if [[ "$mirror_blocked" -eq 1 ]]; then
+    _pf_detail hint "TRACEBLOC_IMAGE_REGISTRY points this install at ${mirror}, which didn't answer over HTTPS. Check the address, and that this machine can reach it."
+  fi
+  if [[ "$public_blocked" -eq 1 && -n "$mirror" ]]; then
+    _pf_detail hint "On a Mac, the node's own image, kernel and init image come from Docker Hub and ghcr.io, and the mirror doesn't replace them. See the 'Blocked container registry' section of docs/INSTALL.md."
+  elif [[ "$public_blocked" -eq 1 ]]; then
     _pf_detail hint "The container registries (Docker Hub / GHCR) look blocked here, so the images can't be pulled directly. If your site runs a mirror you CAN reach, point the install at it; for a fully offline site, an air-gapped image bundle is the alternative. See the 'Blocked container registry' section of docs/INSTALL.md."
   fi
-  return 0
+  if [[ -n "$hub_status" && "$hub_status" != ok ]]; then
+    warn "Docker Hub didn't answer. k3s pulls its own images from there, not from your mirror: unless you have loaded them on this machine, the cluster can't start. See 'Blocked container registry' in docs/INSTALL.md."
+  fi
 }
 
 # The tool-download hosts _pf_connectivity adds to its criticals; sets its tool_hosts and nodes_trust.
@@ -1492,18 +1528,18 @@ _pf_tcp_holders() {
 }
 
 # _pf_own_k3s_up -- this installer's k3s is set up (its own files, not upstream's unit
-# any k3s writes) and running, by systemd's bounded word. The only proof of "ours"
-# left when the listener's name is unreadable (a re-run as a user, not root); a state
-# it cannot read is not "running".
+# any k3s writes) and running or still starting, by systemd's bounded word. The only
+# proof of "ours" left when the listener's name is unreadable (a re-run as a user, not
+# root); a state it cannot read is neither.
 _pf_own_k3s_up() {
-  _native_k3s_files_here && _native_k3s_run_state >/dev/null
+  _native_k3s_files_here && _native_k3s_up_or_starting
 }
 
 # _pf_k3s_ports -- native k3s binds 6443 (API) and 10250 (kubelet). Another Kubernetes
 # on the host (kubeadm, microk8s, kind with host ports, an old k3s) holding either one
 # makes k3s fail to start with its own error, so refuse here by port and process. A
 # holder named k3s* with this installer's files present is this install's own k3s (a
-# re-run), never a refusal; an unreadable holder is too while that k3s is running.
+# re-run), never a refusal; an unreadable holder is too while that k3s runs or starts.
 # Linux only; a port it cannot read (ss and lsof failing, timing out or absent) warns
 # that it could not be checked, and is never reported as free.
 _pf_k3s_ports() {

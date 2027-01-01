@@ -29,9 +29,8 @@ function Get-GhcrPullToken {
   param([string]$Repo)
   $script:GhcrTokenFailure = ''
   $ProgressPreference = 'SilentlyContinue'
-  $proxyArgs = @{}
-  if ($env:HTTPS_PROXY) { $proxyArgs['Proxy'] = $env:HTTPS_PROXY }
   try {
+    $proxyArgs = Get-HostProxyArgs
     $answer = Invoke-RestMethod -Uri "https://ghcr.io/token?scope=repository:${Repo}:pull" -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop @proxyArgs
   } catch {
     # PS 5.1 (WebException) and 7 (HttpResponseException) both carry the
@@ -217,7 +216,7 @@ function Receive-WslDistroImage {
       $req = [Net.HttpWebRequest]::Create($uri)
       $req.AllowAutoRedirect = $false
       $req.KeepAlive = $false
-      if ($env:HTTPS_PROXY) { $req.Proxy = [Net.WebProxy]::new([string]$env:HTTPS_PROXY) }
+      if ($env:HTTPS_PROXY) { $req.Proxy = Get-HostWebProxy }
       if ($hop -eq 0) { $req.Headers.Add('Authorization', "Bearer $Token") }
       $pending = $req.GetResponseAsync()
       if (-not (Wait-WslDownloadTask -Task $pending -Clock $clock)) { $outcome = 'stalled'; break }

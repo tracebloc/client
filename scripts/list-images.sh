@@ -154,8 +154,8 @@ command -v helm >/dev/null 2>&1 || { echo "list-images: helm is required" >&2; e
 #
 # The two values below are required by the chart and carry no defaults, so a
 # bare `helm template` errors. They are placeholders for ENUMERATION ONLY --
-# image names do not depend on them -- and the operator's own `-- -f values.yaml`
-# overrides them. Passing them is what turns the doc's error into a list.
+# image names do not depend on them. They go in with --set, which wins over the
+# operator's own `-- -f values.yaml`. Passing them is what turns the doc's error into a list.
 # ---------------------------------------------------------------------------
 RENDER=$(mktemp); ERRLOG=$(mktemp); CURLERR=$(mktemp)
 # CURLERR is created here, with the other scratch files, so the ONE trap covers
@@ -266,7 +266,7 @@ first_env_value() {   # $1 = env var name; prints the rendered value, or nothing
 # (an operator's pinned --chart ref) carries the legacy name alone. So the
 # canonical is read first and the legacy name is the fallback -- a blank or
 # absent canonical leaves the legacy value exactly as before. Legacy reads go
-# with the legacy names, remove_by 2026-12-31.
+# with the legacy names, remove_by 2027-06-30.
 env_value_alias() {   # $1 = canonical, $2 = legacy; prints the first non-empty value
   local v
   v=$(first_env_value "$1")

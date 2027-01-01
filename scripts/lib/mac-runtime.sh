@@ -324,7 +324,9 @@ _mac_ct_pkg_due() { [[ ! -e "$1" ]]; }
 #  install root, <home>/app the app root (images, kernels, volumes: kept across a
 #  runtime bump), <home>/logs the log root, <home>/kernel the kept kernel files.
 #
-#  The system is launchd's com.apple.container.apiserver in this user's GUI domain.
+#  The system is launchd's com.apple.container.apiserver in the domain of the session
+#  that started it: gui/UID from the desktop (the login item too), user/UID over SSH. One
+#  session's `container` CLI cannot reach a system in the other's domain, to use or stop it.
 #  `system start` writes its plist into the app root, not ~/Library/LaunchAgents, with
 #  CONTAINER_APP_ROOT and CONTAINER_INSTALL_ROOT in its environment (spike S-M), which
 #  is how a run tells this installer's system from anyone else's. Anyone else's is
@@ -371,28 +373,70 @@ _mac_ct_check_pins() {
   fi
 }
 
-# _mac_ct_system_state -- this user's container system: "none", "ours ROOT" (its app
+# _mac_ct_session_domain -- the launchd domain Apple's CLI registers and looks for its
+# system in when this session runs it, worked out as its ServiceManager.getDomainString
+# does, from `launchctl managername`: Aqua is gui/UID, Background (SSH) is user/UID. Any
+# other answer is "cannot tell" (return 1), never a guess.
+_mac_ct_session_domain() {
+  local name rc=0
+  name="$(_bounded 30 launchctl managername </dev/null 2>/dev/null)" || rc=$?
+  case "${rc}:${name}" in
+    0:Aqua) printf 'gui/%s' "$(id -u)" ;;
+    0:Background) printf 'user/%s' "$(id -u)" ;;
+    *) echo "Apple container: launchctl names this login session '${name}' (exit ${rc}), neither a desktop session (Aqua) nor an SSH one (Background)." >&2; return 1 ;;
+  esac
+}
+
+# _mac_ct_system_state [DOMAIN...] -- this user's container system in the launchd DOMAINs
+# (both it can be registered in, when none is named): "none", "ours ROOT" (its app
 # root is ours and its install root ROOT is one of this installer's version folders,
 # both sides compared as _mac_ct_norm_path spells them), or "foreign [ROOT]" (ROOT: the
-# install root launchd names for it, when it names one). launchctl exits 113 for a service it does not know; any other failure
-# is "cannot tell" (return 1), never "none", so a run never starts a second system
+# install root launchd names for it, when it names one). Ours in any domain is ours.
+# launchctl exits 113 for a service it does not know and 112 for a domain that does not
+# exist (gui/UID while nobody is logged in); any other failure, in any domain, is
+# "cannot tell" (return 1), never "none", so a run never starts a second system
 # beside one it could not see.
 _mac_ct_system_state() {
-  local app home out rc=0 have_app have_root
+  local app home domain out rc have_app have_root ours="" foreign=""
   app="$(_mac_ct_app_root)" && home="$(_mac_ct_home)" || return 1
-  out="$(_bounded 30 launchctl print "gui/$(id -u)/${TB_MAC_CT_APISERVER}" 2>/dev/null)" || rc=$?
-  if [[ "$rc" -eq 113 ]]; then echo none; return 0; fi
-  if [[ "$rc" -ne 0 ]]; then
-    echo "Apple container: launchctl could not say whether a container system is registered for this user (exit ${rc}), so this run cannot tell whether one is running." >&2
-    return 1
-  fi
-  have_app="$(_mac_ct_norm_path "$(awk -F' => ' '$1 ~ /^[[:space:]]*CONTAINER_APP_ROOT$/ { print $2; exit }' <<<"$out")")"
-  have_root="$(_mac_ct_norm_path "$(awk -F' => ' '$1 ~ /^[[:space:]]*CONTAINER_INSTALL_ROOT$/ { print $2; exit }' <<<"$out")")"
-  if [[ "$have_app" == "$app" && "${have_root%/*}" == "$home" ]] && _mac_ct_version_ok "${have_root##*/}"; then
-    echo "ours ${have_root}"
-  else
-    echo "foreign${have_root:+ ${have_root}}"
-  fi
+  [[ $# -gt 0 ]] || set -- "gui/$(id -u)" "user/$(id -u)"
+  for domain in "$@"; do
+    rc=0
+    out="$(_bounded 30 launchctl print "${domain}/${TB_MAC_CT_APISERVER}" </dev/null 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 113 || "$rc" -eq 112 ]]; then continue; fi
+    if [[ "$rc" -ne 0 ]]; then
+      echo "Apple container: launchctl could not say whether a container system is registered for this user in ${domain} (exit ${rc}), so this run cannot tell whether one is running." >&2
+      return 1
+    fi
+    have_app="$(_mac_ct_norm_path "$(awk -F' => ' '$1 ~ /^[[:space:]]*CONTAINER_APP_ROOT$/ { print $2; exit }' <<<"$out")")"
+    have_root="$(_mac_ct_norm_path "$(awk -F' => ' '$1 ~ /^[[:space:]]*CONTAINER_INSTALL_ROOT$/ { print $2; exit }' <<<"$out")")"
+    if [[ "$have_app" == "$app" && "${have_root%/*}" == "$home" ]] && _mac_ct_version_ok "${have_root##*/}"; then
+      ours="${ours:-ours ${have_root}}"
+    else
+      foreign="${foreign:-foreign${have_root:+ ${have_root}}}"
+    fi
+  done
+  echo "${ours:-${foreign:-none}}"
+}
+
+# _mac_ct_api_port_busy -- 0 when something on this Mac answers on the node's API port.
+_mac_ct_api_port_busy() { _bounded 2 "${BASH:-bash}" -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$TB_MAC_CT_NODE_API_PORT" 2>/dev/null; }
+
+# _mac_ct_refuse_api_port NAME -- refuse a taken API port, unless node NAME runs and holds
+# it. Every version's CLI is asked, whatever launchd lists (the node may be any version's). A
+# system launchctl cannot tell of, or one of ours that does not list, is not refused here.
+_mac_ct_refuse_api_port() {
+  local state ct rc=1 who
+  _mac_ct_api_port_busy || return 0
+  state="$(_mac_ct_system_state 2>/dev/null)" || return 0
+  for ct in "$(_mac_ct_home)"/*/bin/container; do
+    [[ -x "$ct" ]] || continue
+    rc=0; _mac_ct_node_running "$ct" "$1" || rc=$?
+    [[ "$rc" -ne 0 ]] || return 0
+  done
+  [[ "$state" != ours\ * || "$rc" -eq 1 ]] || return 0
+  who="$(_pf_tcp_holders "$TB_MAC_CT_NODE_API_PORT" 2>/dev/null | sort -u | paste -sd, -)" || who=""
+  error "Port ${TB_MAC_CT_NODE_API_PORT} on 127.0.0.1 is already in use${who:+ by ${who//,/, }}, and tracebloc's Kubernetes needs it free. Another Kubernetes on this Mac (Docker Desktop, kind, minikube) probably holds it: stop it, then re-run."
 }
 
 # _mac_ct_registry_token REPO -- an anonymous pull token for ghcr.io/REPO. The answer is
@@ -467,7 +511,8 @@ _mac_ct_write_vminit_config() {
 }
 
 # _mac_ct_stop_system -- stop the container system this installer's home runs, with its
-# own binary, bounded, and show it is stopped: launchd no longer lists it. No system, or
+# own binary, bounded, and show it is stopped: launchd no longer lists it in either
+# domain (a stop reaches only this session's). No system, or
 # anyone else's, is left alone and is a success. A launchd that cannot say is "cannot
 # tell", by name, and so is a system still registered after the stop. The live proof's
 # EXIT trap and the darwin_k3s measurement (2.1 part 5b) stop the system through it.
@@ -479,18 +524,18 @@ _mac_ct_stop_system() {
   esac
   _bounded 120 "${state#ours }/bin/container" system stop </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 || true
   state="$(_mac_ct_system_state)" || { echo "Apple container: launchd cannot say whether the container system stopped."; return 1; }
-  [[ "$state" == none ]] || { echo "Apple container: the container system did not stop (state: ${state})."; return 1; }
+  [[ "$state" != ours\ * ]] || { echo "Apple container: the container system did not stop (state: ${state})."; return 1; }
 }
 
-# _mac_ct_refuse_stop CLI MESSAGE -- stop the run on a system of this installer's that is
-# still registered, or may be. Re-running changes nothing until the user stops it, so the
-# end block names the stop (as _mac_ct_refuse_foreign does), never "safe to re-run".
-# Never returns.
+# _mac_ct_refuse_stop CLI PERSON MACHINE [NEXT] -- stop the run on a system of this
+# installer's that is still registered, or may be. Re-running changes nothing until the
+# user stops it, so the end block (its words: NEXT) names the stop, never "safe to re-run".
+# PERSON, the ✖ line, says only what happened; MACHINE is the whole reason. Never returns.
 _mac_ct_refuse_stop() {
   # shellcheck disable=SC2034  # consumed cross-file by install_cleanup (errors.sh)
   TB_EXIT_REFUSED=1
-  tb_fail_next "Stop it, then run the installer again:" "\"${1}\" system stop"
-  error "$2"
+  tb_fail_next "${4:-Stop it, then run the installer again:}" "\"${1}\" system stop"
+  error_said "$2" "$3"
 }
 
 # _mac_ct_start_cause LOGS MARK -- one sentence, with its leading space, naming why `system start`
@@ -516,8 +561,13 @@ _mac_ct_start_cause() {
 # cannot ask. Look, stop what is ours and left behind, and say what is true: "safe to
 # re-run" only when launchd shows nothing registered afterwards. Never returns.
 _mac_ct_start_failed() {
-  local root="$1" logs="$2" mark="${3:-0}" left running cause
+  local root="$1" logs="$2" mark="${3:-0}" left running cause why="" next=""
   cause="$(_mac_ct_start_cause "$logs" "$mark")"
+  # A person reads the cause on the ✖ line and its update in the end block, once each.
+  if [[ -n "$cause" ]]; then
+    why=".${cause%%. Update macOS*}"
+    next="Stop it and update macOS to 27.0.1 or later, then run the installer again:"
+  fi
   left="$(_mac_ct_system_state 2>/dev/null)" || left=unknown
   if [[ "$left" == ours\ * ]]; then
     running="${left#ours }"
@@ -526,8 +576,8 @@ _mac_ct_start_failed() {
   fi
   case "$left" in
     none) error "Apple container: the container system did not start (its logs are in ${logs}). Nothing it started is left running, so it's safe to re-run this installer.${cause}" ;;
-    ours\ *) _mac_ct_refuse_stop "${running}/bin/container" "Apple container: the container system did not start (its logs are in ${logs}), and a system of this installer's is still registered. Stop it yourself (\"${running}/bin/container\" system stop), then re-run.${cause}" ;;
-    *) _mac_ct_refuse_stop "${root}/bin/container" "Apple container: the container system did not start (its logs are in ${logs}), and this run cannot tell whether it left a system registered. Run \"${root}/bin/container\" system stop, then re-run this installer.${cause}" ;;
+    ours\ *) _mac_ct_refuse_stop "${running}/bin/container" "Apple's container system did not start, and part of it is still running${why}" "Apple container: the container system did not start (its logs are in ${logs}), and a system of this installer's is still registered. Stop it yourself (\"${running}/bin/container\" system stop), then re-run.${cause}" "$next" ;;
+    *) _mac_ct_refuse_stop "${root}/bin/container" "Apple's container system did not start, and part of it may still be running${why}" "Apple container: the container system did not start (its logs are in ${logs}), and this run cannot tell whether it left a system registered. Run \"${root}/bin/container\" system stop, then re-run this installer.${cause}" "$next" ;;
   esac
 }
 
@@ -559,22 +609,49 @@ _mac_ct_refuse_foreign() {
   error_said "Another Apple container system is running on this Mac" "Stop that container system, then re-run this installer."
 }
 
+# _mac_ct_refuse_session STATE DOMAIN OURS -- stop the run on a container system registered
+# in the other session's DOMAIN (STATE: what _mac_ct_system_state says of it; OURS: this
+# run's install root), and leave it running: this session's CLI can neither use nor stop
+# it, and a second system beside it would share its app root. Never returns.
+_mac_ct_refuse_session() {
+  local state="$1" cli="${3}/bin/container" theirs="" where from
+  case "$2" in
+    gui/*) where="this Mac's desktop session"; from="In a Terminal window on this Mac's desktop, not over SSH" ;;
+    *) where="an SSH session"; from="Over SSH, as this same user" ;;
+  esac
+  # shellcheck disable=SC2034  # consumed cross-file by install_cleanup (errors.sh)
+  TB_EXIT_REFUSED=1
+  if [[ "$state" == ours\ * ]]; then
+    tb_fail_next "${from}, run the installer again:"
+    error "Apple container: tracebloc's container system was started from ${where}, and this session can neither use nor stop it. It was left running."
+  fi
+  theirs="${state#foreign}"; theirs="${theirs# }"
+  [[ -z "$theirs" || ! -x "${theirs}/bin/container" ]] || cli="${theirs}/bin/container"
+  tb_fail_next "${from}, stop it, then run the installer again:" "\"${cli}\" system stop"
+  error "Another Apple container system${theirs:+, installed at ${theirs},} was started from ${where}. This installer does not stop a container system it did not start."
+}
+
 # _mac_ct_start_system -- the runtime from _mac_ct_ensure_runtime, started on our kernel
 # and the pinned init image. Reuses this installer's running system when it runs the
 # pinned runtime with the pinned init image; restarts it when it runs another of this
-# installer's versions or another init image; refuses anyone else's.
+# installer's versions or another init image; refuses anyone else's, and any system
+# registered in the other session's domain.
 _mac_ct_start_system() {
-  local root app logs ref state running out why mark=0
+  local root app logs ref here there state other running out why mark=0
   why="$(_mac_ct_check_pins)" || error "$why"
   root="$(_mac_ct_install_root)" && app="$(_mac_ct_app_root)" && logs="$(_mac_ct_log_root)" \
     || error "Apple container: cannot tell where the runtime lives (above)."
   ref="$(_mac_ct_vminit_ref)"
   [[ ! -e "${HOME}/.config/container/config.toml" ]] \
     || error "Apple container: ${HOME}/.config/container/config.toml exists, and it overrides the settings this installer pins (the init image). This installer does not change it: move it out of the way yourself, then re-run."
-  state="$(_mac_ct_system_state)" || error "Apple container: cannot tell whether a container system is already running (above)."
+  here="$(_mac_ct_session_domain)" || error "Apple container: cannot tell which launchd domain this session's container system belongs in (above)."
+  case "$here" in gui/*) there="user/${here#*/}" ;; *) there="gui/${here#*/}" ;; esac
+  state="$(_mac_ct_system_state "$here")" && other="$(_mac_ct_system_state "$there")" \
+    || error "Apple container: cannot tell whether a container system is already running (above)."
   case "$state" in
     foreign*) _mac_ct_refuse_foreign "${state#foreign}" "$root" ;;
   esac
+  [[ "$other" == none ]] || _mac_ct_refuse_session "$other" "$there" "$root"
   _mac_ct_ensure_kernel
   _mac_ct_write_vminit_config "$root"
   if [[ "$state" == "ours ${root}" ]]; then
@@ -592,12 +669,12 @@ _mac_ct_start_system() {
   if [[ "$state" == ours\ * && "$state" != "ours ${root}" ]]; then
     running="${state#ours }"; running="${running%% (*}"
     _bounded 120 "${running}/bin/container" system stop </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 \
-      || _mac_ct_refuse_stop "${running}/bin/container" "Apple container: could not stop this installer's earlier container system, so the pinned one was not started. Stop it yourself (\"${running}/bin/container\" system stop), then re-run."
+      || _mac_ct_refuse_stop "${running}/bin/container" "This installer's earlier container system could not be stopped" "Apple container: could not stop this installer's earlier container system, so the pinned one was not started. Stop it yourself (\"${running}/bin/container\" system stop), then re-run."
     # A stop that exits 0 is not a stop launchd agrees with: look again, and start only on none.
     state="$(_mac_ct_system_state)" \
-      || _mac_ct_refuse_stop "${running}/bin/container" "Apple container: this installer's earlier container system was told to stop, but this run cannot tell whether it did (above), so the pinned one was not started. Run \"${running}/bin/container\" system stop, then re-run."
+      || _mac_ct_refuse_stop "${running}/bin/container" "This installer's earlier container system may still be running" "Apple container: this installer's earlier container system was told to stop, but this run cannot tell whether it did (above), so the pinned one was not started. Run \"${running}/bin/container\" system stop, then re-run."
     [[ "$state" == none ]] \
-      || _mac_ct_refuse_stop "${running}/bin/container" "Apple container: this installer's earlier container system was told to stop, but it is still registered, so the pinned one was not started. Stop it yourself (\"${running}/bin/container\" system stop), then re-run."
+      || _mac_ct_refuse_stop "${running}/bin/container" "This installer's earlier container system is still running after a stop" "Apple container: this installer's earlier container system was told to stop, but it is still registered, so the pinned one was not started. Stop it yourself (\"${running}/bin/container\" system stop), then re-run."
   fi
   if [[ "$state" == none ]]; then
     mkdir -p "$app" "$logs" || error "Apple container: could not create ${app} or ${logs}."

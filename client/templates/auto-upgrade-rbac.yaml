@@ -141,8 +141,9 @@ rules:
     resourceNames: [{{ include "tracebloc.chartSccNames" . }}]
     verbs: ["update", "patch"{{ if $pinDeletes }}, "delete"{{ end }}]
   # The chart's own ClusterRoles/bindings need `escalate` and `bind` to be
-  # re-applied. Pinned, so this SA cannot bind itself to cluster-admin or widen
-  # a ClusterRole the chart does not own.
+  # re-applied. Pinned: this SA cannot bind itself to the built-in cluster-admin
+  # or widen a ClusterRole the chart does not own. It can rewrite the chart's own
+  # ClusterRoles, this one included, so treat it as able to gain cluster-admin.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles", "clusterrolebindings"]
     verbs: ["get", "list", "watch", "create"{{ if not $pinDeletes }}, "delete"{{ end }}]
@@ -170,7 +171,7 @@ rules:
   # RAISES -- helm aborts the render with `error calling lookup: ... is
   # forbidden` and never reaches the `fail`, so the whole release dies rather
   # than producing a misleading message. Measured, with the error text, while
-  # enabling the edge Collector on tb-client-dev-templates. `lookup` has three
+  # enabling the edge Collector on a development cluster. `lookup` has three
   # outcomes, not two: sees the cluster, returns empty (offline), or raises.
   #
   # NO NEW READS HERE. Do not add a `deployments` get so the

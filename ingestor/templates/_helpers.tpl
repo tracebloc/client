@@ -34,14 +34,20 @@ Naming:
 Resolved idempotency key.
 
 Default behavior:
-  - First helm install: stamp a fresh "<release>-<unix-epoch>" key.
+  - helm install, a reinstall under the same release name included: stamp
+    a fresh "<release>-<unix-epoch>" key, so every install is a new run.
   - helm upgrade of the same release: REUSE the existing key by looking
-    up the post-install hook ConfigMap from the previous render. This
-    preserves replay semantics — jobs-manager sees the same key on
-    upgrade and returns 200 (replay) rather than spawning a new run.
-  - helm install after uninstall: lookup misses (ConfigMap was deleted
-    on uninstall), so we fall through to a fresh now-based key. No
-    collision with the previous run because the epoch differs.
+    up the hook ConfigMap from the previous render. jobs-manager sees the
+    same key and returns 200 (replay) when the table, image digest and
+    ingest config are unchanged, 409 when one of them changed. Either
+    way an upgrade never spawns a second run.
+
+The reuse is gated on .Release.IsUpgrade, not on the ConfigMap existing:
+the ConfigMap is a hook resource, and Helm does not delete those on
+`helm uninstall`. The lookup alone would find the uninstalled release's
+key, and the reinstall would replay the old run and report success. Do
+not delete the ConfigMap after the hook instead: the upgrade would then
+find no key and start a second run.
 
 Earlier versions defaulted to `now | unixEpoch` on every render. That
 worked for installs but accidentally created a NEW key on
@@ -52,7 +58,7 @@ got duplicate ingestion runs.
 
 Helm template (no cluster connection) returns empty for lookup, so
 local previews always re-stamp with a fresh key — matches the
-in-cluster install path the first time around.
+in-cluster install path.
 
 Explicit override is honored verbatim; set `idempotencyKey` to a
 stable UUID when you want strict at-most-once semantics across
@@ -62,7 +68,10 @@ uninstall/reinstall cycles.
 {{- if .Values.idempotencyKey -}}
 {{ .Values.idempotencyKey }}
 {{- else -}}
-{{- $existing := lookup "v1" "ConfigMap" .Release.Namespace (include "ingestor.configMapName" .) -}}
+{{- $existing := dict -}}
+{{- if .Release.IsUpgrade -}}
+{{- $existing = lookup "v1" "ConfigMap" .Release.Namespace (include "ingestor.configMapName" .) -}}
+{{- end -}}
 {{- /* The ConfigMap key is literally "body.json" (a single key with a dot in
        its name, not a nested path), so use `index` rather than dot-access.
        The fromJson call then parses the JSON body and we read its

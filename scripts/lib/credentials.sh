@@ -70,6 +70,17 @@ _extract_yaml_value() {
   _strip_paste_garbage "$line"
 }
 
+# _values_client_env -- the stage the values YAML on STDIN names (env.TRACEBLOC_ENV, else CLIENT_ENV):
+# nothing when unset or null, `?` when env is written on one line. Reads to EOF: no SIGPIPE on helm.
+_values_client_env() {
+  awk '/^[^[:space:]#]/ { in_env = ($0 ~ /^env:/); v = $0; sub(/^env:/, "", v); sub(/[[:space:]]#.*/, "", v); gsub(/[[:space:]]/, "", v)
+      if (in_env && v !~ /^([{][}]|null|~)?$/) odd = 1; next }
+    in_env && /^[[:space:]]+(TRACEBLOC_ENV|CLIENT_ENV):/ {
+      k = $1; sub(/:.*/, "", k); v = $0; sub(/^[^:]*:/, "", v); sub(/[[:space:]]#.*/, "", v); gsub(/["\047[:space:]]/, "", v)
+      val[k] = (v == "null" || v == "~") ? "" : v }
+    END { print (odd ? "?" : (val["TRACEBLOC_ENV"] != "" ? val["TRACEBLOC_ENV"] : val["CLIENT_ENV"])) }'
+}
+
 # _client_id_from_secret_rows ROWS — the base64 client id out of
 # `NAME TRACEBLOC_CLIENT_ID CLIENT_ID` rows (the custom-columns read below), or
 # nothing. PURE, so the guard and the tests can drive it without a cluster.
@@ -184,7 +195,7 @@ _tb_untraced__client_password_from_secret() {
   return 0
 }
 
-# _restart_credential_consumers REL — roll the workloads that authenticate with the
+# _restart_credential_consumers REL [NS, default REL] — roll the workloads that authenticate with the
 # machine credential: the release's Deployments except MySQL (`mysql-client`,
 # which never uses it) and its node-agent DaemonSets (they read the mirrored
 # Secret). The DaemonSets are found by the release's instance label across ALL
@@ -196,13 +207,13 @@ _tb_untraced__client_password_from_secret() {
 # valid credential, so no later run classifies `credential-rejected` and nothing
 # would roll these pods again. The caller makes that fatal; the hint is the fix.
 _restart_credential_consumers() {
-  local rel="$1" d ns nm row failed=0 listed rows
-  listed="$(kubectl get deployment -n "$rel" -l "app.kubernetes.io/instance=${rel}" \
+  local rel="$1" home="${2:-$1}" d ns nm row failed=0 listed rows
+  listed="$(kubectl get deployment -n "$home" -l "app.kubernetes.io/instance=${rel}" \
               -o 'jsonpath={.items[*].metadata.name}' --request-timeout=15s 2>/dev/null)" || failed=1
   [[ -n "$listed" ]] || failed=1
   for d in $listed; do
     [[ "$d" == mysql-client ]] && continue
-    kubectl rollout restart "deployment/$d" -n "$rel" --request-timeout=15s >>"${LOG_FILE:-/dev/null}" 2>&1 || failed=1
+    kubectl rollout restart "deployment/$d" -n "$home" --request-timeout=15s >>"${LOG_FILE:-/dev/null}" 2>&1 || failed=1
   done
   rows="$(kubectl get daemonset -A -l "app.kubernetes.io/instance=${rel}" \
             -o 'custom-columns=NS:.metadata.namespace,NAME:.metadata.name' \
@@ -213,7 +224,7 @@ _restart_credential_consumers() {
   done <<<"$rows"
   if [[ "$failed" == 1 ]]; then
     warn "Couldn't restart every tracebloc service onto the new credential, so this machine stays offline until they restart. Re-running the installer won't redo it. Run:"
-    hint "  $(tb_kubectl_shown) rollout restart deployment -n ${rel} -l app.kubernetes.io/instance=${rel}"
+    hint "  $(tb_kubectl_shown) rollout restart deployment -n ${home} -l app.kubernetes.io/instance=${rel}"
     hint "  $(tb_kubectl_shown) get daemonset -A -l app.kubernetes.io/instance=${rel}   # then: $(tb_kubectl_shown) rollout restart daemonset/<name> -n <namespace>"
     return 1
   fi
@@ -344,7 +355,8 @@ _sanitize_credential() {
   printf '%s' "$clean"
 }
 
-# Sanitize workspace name to comply with DNS-1123 (lowercase, alphanumeric + hyphens)
+# Sanitize workspace name to comply with DNS-1123 (lowercase, alphanumeric + hyphens),
+# 53 characters at most: it names the Helm release too (provision.sh's _NAME_MAX).
 _sanitize_workspace_name() {
   local input="$1"
   local sanitized
@@ -357,8 +369,8 @@ _sanitize_workspace_name() {
   if [[ -z "$sanitized" ]]; then
     sanitized="default"
   fi
-  if [[ ${#sanitized} -gt 63 ]]; then
-    sanitized="${sanitized:0:63}"
+  if [[ ${#sanitized} -gt 53 ]]; then
+    sanitized="${sanitized:0:53}"
     sanitized=$(printf '%s' "$sanitized" | sed 's/-$//')
   fi
   printf '%s' "$sanitized"

@@ -328,7 +328,7 @@ _release_pins_mysql_84() {
   # The stored values hold clientPassword and the chart's other secrets: piped
   # straight into the reader, never held, so a trace shows no value. A helm that
   # fails is read as empty values (`|| :`), "not 8.4", whatever pipefail says.
-  { helm get values "$_rel" -n "$_ns" 2>/dev/null </dev/null || :; } | _values_pin_mysql_84
+  { _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$_rel" -n "$_ns" 2>/dev/null </dev/null || :; } | _values_pin_mysql_84
 }
 
 # _values_hostpath_storage -- the top-level hostPath block of `helm get values` on
@@ -440,22 +440,22 @@ _native_k3s_release_storage() {
     fi
     TB_RELEASE_STORAGE_UNREAD=""
   fi
-  local cant="native k3s: couldn't read this machine's tracebloc release '${ns}', so which storage its volumes use can't be told"
+  local rel cant="native k3s: couldn't read this machine's tracebloc release in namespace '${ns}', so which storage its volumes use can't be told"
   out="$(kubectl --kubeconfig "$kc" --context "$ctx" get namespace "$ns" --ignore-not-found -o name --request-timeout=5s 2>/dev/null)" || rc=$?
   [[ "$rc" -eq 0 ]] || error "${cant}. Check that 'kubectl --context ${ctx} get namespace ${ns}' answers, then re-run."
   if [[ -z "$out" ]]; then [[ -n "$early" ]] || TB_RELEASE_STORAGE_READ=1; return 0; fi
-  out="$(_bounded "${TB_HELM_LIST_TIMEOUT:-20}" helm --kubeconfig "$kc" --kube-context "$ctx" list -n "$ns" -q --deployed --failed --pending --uninstalling 2>/dev/null)" || rc=$?
+  out="$(_bounded "${TB_HELM_LIST_TIMEOUT:-20}" helm --kubeconfig "$kc" --kube-context "$ctx" list -n "$ns" --deployed --failed --pending --uninstalling 2>/dev/null)" || rc=$?
   [[ "$rc" -eq 0 ]] || error "${cant}. Check that 'helm --kube-context ${ctx} list -n ${ns}' answers, then re-run."
-  if ! grep -qxF -- "$ns" <<<"$out"; then [[ -n "$early" ]] || TB_RELEASE_STORAGE_READ=1; return 0; fi
+  # The client chart's release in NS, whatever its name: a hand-made install picks its own.
+  rel="$(awk -v ns="$ns" '/[[:space:]]client-[0-9]/ && c == "" { c = $1 } $1 == ns { n = $1 } END { print (c != "" ? c : n) }' <<<"$out")"
+  if [[ -z "$rel" ]]; then [[ -n "$early" ]] || TB_RELEASE_STORAGE_READ=1; return 0; fi
   TB_RELEASE_STORAGE_READ=1
-  # The stored values hold clientPassword and the chart's other secrets: piped
-  # straight into the reader, never held, so a trace shows only its four lines.
-  # pipefail: a helm that fails stops the run as before. The reader reads to EOF
-  # (it decides in END), so helm is never SIGPIPE'd.
-  out="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm --kubeconfig "$kc" --kube-context "$ctx" get values "$ns" -n "$ns" 2>/dev/null </dev/null | _values_hostpath_storage)" || rc=$?
-  [[ "$rc" -eq 0 ]] || error "${cant}. Check that 'helm --kube-context ${ctx} get values ${ns} -n ${ns}' answers, then re-run."
+  # The stored values hold secrets: piped straight into the reader, never held. pipefail: a
+  # helm that fails stops the run. The reader reads to EOF, so helm is never SIGPIPE'd.
+  out="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm --kubeconfig "$kc" --kube-context "$ctx" get values "$rel" -n "$ns" 2>/dev/null </dev/null | _values_hostpath_storage)" || rc=$?
+  [[ "$rc" -eq 0 ]] || error "${cant}. Check that 'helm --kube-context ${ctx} get values ${rel} -n ${ns}' answers, then re-run."
   [[ "$out" != unreadable ]] \
-    || error "${cant}: its stored hostPath values are in a form this installer does not read. Check them with 'helm --kube-context ${ctx} get values ${ns} -n ${ns}', then re-run."
+    || error "${cant}: its stored hostPath values are in a form this installer does not read. Check them with 'helm --kube-context ${ctx} get values ${rel} -n ${ns}', then re-run."
   while IFS= read -r line; do
     case "$line" in
       enabled=*)     enabled="${line#enabled=}" ;;
@@ -467,7 +467,7 @@ _native_k3s_release_storage() {
 
   if [[ "$enabled" != true ]]; then
     [[ "$want" != hostpath ]] \
-      || error "TRACEBLOC_STORAGE_MODE=hostpath, but this machine's tracebloc release '${ns}' keeps its data in k3s's local-path volumes (node-local), and an installed release can't change its storage in place. Unset TRACEBLOC_STORAGE_MODE to keep node-local, or remove tracebloc from this machine and install again with hostpath."
+      || error "TRACEBLOC_STORAGE_MODE=hostpath, but this machine's tracebloc release '${rel}' keeps its data in k3s's local-path volumes (node-local), and an installed release can't change its storage in place. Unset TRACEBLOC_STORAGE_MODE to keep node-local, or remove tracebloc from this machine and install again with hostpath."
     # The macOS node's job-data folder: the release keeps the one its
     # claims' PVs name, or keeps having none (a v1.11 Mac's release: its claims are in
     # the node and cannot move). _mac_ct_job_data_dir reads the two.
@@ -477,9 +477,9 @@ _native_k3s_release_storage() {
   root="${root:-/tracebloc}"   # the chart's default, which is what rendered
   if [[ "$want" == node-local ]]; then
     [[ "${TB_STORAGE_MODE_SOURCE:-default}" != explicit ]] \
-      || error "TRACEBLOC_STORAGE_MODE=node-local, but this machine's tracebloc release '${ns}' keeps its data in hostPath volumes under ${root}, and an installed release can't change its storage in place. Unset TRACEBLOC_STORAGE_MODE to keep hostpath, or remove tracebloc from this machine and install again with node-local."
+      || error "TRACEBLOC_STORAGE_MODE=node-local, but this machine's tracebloc release '${rel}' keeps its data in hostPath volumes under ${root}, and an installed release can't change its storage in place. Unset TRACEBLOC_STORAGE_MODE to keep hostpath, or remove tracebloc from this machine and install again with node-local."
     TB_STORAGE_MODE=hostpath
-    log "Storage mode: hostpath — kept from the release '${ns}' (node-local is only the default, and the release was installed with hostpath)."
+    log "Storage mode: hostpath — kept from the release '${rel}' (node-local is only the default, and the release was installed with hostpath)."
     info "Keeping hostpath storage: this machine's tracebloc release was installed with it, and its data stays in ${root}."
   fi
   TB_HOSTPATH_KEPT=1

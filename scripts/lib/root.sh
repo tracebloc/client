@@ -145,7 +145,7 @@ _tb_root_reads() {
         esac
       done
       return 1 ;;
-    timeout|gtimeout|*/timeout|*/gtimeout) shift; [[ $# -ge 2 ]] && shift && _tb_root_reads "$@" ;;
+    timeout|gtimeout|*/timeout|*/gtimeout) shift; [[ "${1:-}" != -k || $# -lt 2 ]] || shift 2; [[ $# -ge 2 ]] && shift && _tb_root_reads "$@" ;;
     env)
       shift
       while [[ $# -gt 0 && ( "$1" == -i || "$1" == *=* ) ]]; do shift; done

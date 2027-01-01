@@ -74,7 +74,7 @@ _selinux_set_args() {
 # TB_LOCAL_API_MAPPED: on, with the four --set pairs, when this run's node
 # publishes it on 127.0.0.1 and its packet filter lets this Mac alone to its NodePort
 # (mac-container.sh, _mac_ct_local_api; which amends D10 item 4 by
-# Lukas's decision of 2026-10-19); off when the user opted out or the port was refused.
+# the decision of 2026-10-19); off when the user opted out or the port was refused.
 # The filter, not the chart, keeps every other VM on this Mac off every NodePort.
 TB_MAC_NODE_PROFILE=(restrictedDns.enabled=true)
 

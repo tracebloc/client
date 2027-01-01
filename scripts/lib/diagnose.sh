@@ -10,7 +10,8 @@
 #     runs under `set +e`; every section is independent).
 #   • Credential-safe — clientPassword, proxy credentials (user:pass@host), and
 #     password=/token/secret values are redacted from EVERY file before it is
-#     archived. clientId is kept (it's the identifier support needs, not a secret).
+#     archived; if one cannot be, no archive is written. clientId is kept (it's the
+#     identifier support needs, not a secret).
 #   • No training output — a training's log tail stays on this machine; the
 #     bundle says where to read it (_drop_log_tails, _drop_termination_messages).
 #
@@ -22,21 +23,35 @@
 declare -F _tb_trace_off >/dev/null 2>&1 || _tb_trace_off() { :; }
 declare -F _tb_trace_on >/dev/null 2>&1 || _tb_trace_on() { :; }
 
-# Redact secrets from a file IN PLACE. Applied to every collected file before
-# archiving. `sed -i.bak` + `rm .bak` is portable across GNU and BSD/macOS sed.
+# The key names whose value is a secret, as an ERE: BSD sed has no `I` flag, so each
+# letter is a class. A name may carry a prefix (MYSQL_PASSWORD, SharedAccessKey), never a
+# suffix: SharedAccessKeyName and secretName are not secrets.
+_TB_DIAG_KEY_ERE='[Pp][Aa][Ss][Ss]([Ww][Oo][Rr][Dd]|[Ww][Dd]|[Pp][Hh][Rr][Aa][Ss][Ee])|[Pp][Ww][Dd]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]'
+_TB_DIAG_KEY_ERE+='|([Aa][Pp][Ii]|[Aa][Cc][Cc][Ee][Ss][Ss]|[Aa][Cc][Cc][Oo][Uu][Nn][Tt]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Ss][Tt][Oo][Rr][Aa][Gg][Ee]|[Ee][Nn][Cc][Rr][Yy][Pp][Tt][Ii][Oo][Nn])[_-]?[Kk][Ee][Yy]'
+
+# Redact secrets from a file. Applied to every collected file before archiving. The
+# result goes to a new file, so a sed that fails (a full disk) never leaves the original
+# to be archived: the file is deleted and the status is 1. LC_ALL=C reads any byte.
+# In order: a key with `:` or `=`, quoted or not, to the end of the line (a value may hold
+# spaces and quotes); a --flag; a URL's user and password up to the last `@`; a bearer or
+# long `token` credential; a signed URL's sig= or ticket=; an AWS key id. Not redacted: a
+# URL password of one to five digits then a `/`, which reads as host:port/path@digest.
 _redact_file() {
   local f="$1"
   [[ -f "$f" ]] || return 0
-  # Case-insensitive via explicit classes (BSD/macOS sed has no `I` flag). The
-  # first rule redacts ANY *password key (clientPassword, dockerRegistry
-  # `password:`, HTTP_PROXY_PASSWORD, …) in either `:` or `=` form — not just
-  # clientPassword — so registry/proxy/db passwords don't leak into the bundle.
-  sed -i.bak -E \
-    -e 's/([A-Za-z0-9_.-]*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][[:space:]]*[:=][[:space:]]*).*/\1[REDACTED]/' \
-    -e 's#([a-zA-Z][a-zA-Z0-9+.-]*://)[^:/@[:space:]]+:[^@/[:space:]]+@#\1[REDACTED]@#g' \
-    -e 's/(([Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy])[[:space:]]*[:=][[:space:]]*).*/\1[REDACTED]/' \
-    "$f" 2>/dev/null
-  rm -f "${f}.bak" 2>/dev/null
+  if LC_ALL=C sed -E \
+    -e "s/((${_TB_DIAG_KEY_ERE})([\\\\]*[\"'])?[[:space:]]*[:=][[:space:]]*).*/\\1[REDACTED]/" \
+    -e "s/(--[A-Za-z0-9_-]*(${_TB_DIAG_KEY_ERE})[[:space:]]+)(\"[^\"]*\"|'[^']*'|[^[:space:]]+)/\\1[REDACTED]/g" \
+    -e 's#([a-zA-Z][a-zA-Z0-9+.-]*://)([^/"[:space:]]*|[^:/[:space:]]*:([0-9]*|(/|[0-9]{6,}/|[0-9]*[^0-9/[:space:]])[^[:space:]]*))@#\1[REDACTED]@#g' \
+    -e "s/([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]:=]+[\"']?)[^[:space:]\"',;]+/\\1[REDACTED]/g" \
+    -e 's/([Tt][Oo][Kk][Ee][Nn][[:space:]]+)[A-Za-z0-9._-]{20,}/\1[REDACTED]/g' \
+    -e 's/(^|[^A-Za-z])([Ss][Ii][Gg]|[Tt][Ii][Cc][Kk][Ee][Tt])=[^&"[:space:]]+/\1\2=[REDACTED]/g' \
+    -e 's/A[KS]IA[0-9A-Z]{16}/[REDACTED]/g' \
+    "$f" > "$f.redacted" 2>/dev/null && mv -f "$f.redacted" "$f" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$f" "$f.redacted" 2>/dev/null
+  return 1
 }
 
 # The Helm values a support bundle shows. The values a release stores,
@@ -161,10 +176,16 @@ _diag_values_view() {
   '
 }
 
-# Redact every regular file under a directory.
+# Redact every regular file under a directory. Names each file that could not be, and
+# returns 1 then, or when the files cannot be listed or the list cannot reach the loop
+# (bash 3.2 puts a here-string in a temp file, which a full disk refuses).
 _redact_tree() {
-  local f
-  while IFS= read -r f; do _redact_file "$f"; done < <(find "$1" -type f 2>/dev/null)
+  local f files rc=0
+  files="$(find "$1" -type f 2>/dev/null)" || return 1
+  while IFS= read -r f; do
+    _redact_file "$f" || { echo "  Could not redact ${f#"$1"/}." >&2; rc=1; }
+  done <<<"$files" || return 1
+  return "$rc"
 }
 
 # A training's log tail is training output, which stays on this machine unless
@@ -210,7 +231,7 @@ _diag_collect_kubectl() {
     } > "$d/03-describe.txt" 2>&1
     # workload logs (current + previous), Deployments READ from the release (a
     # rebuilt name misses an overridden one); unresolved is said in a file of its own.
-    local w _role _wl_rows
+    local w _role _wl_rows rel; rel="$(_client_release_in "$ns")"
     if _wl_rows="$(_client_workloads "$ns" 5s)"; then
       while read -r _role w; do
         kubectl logs -n "$ns" "deploy/$w" --all-containers --tail=500 $kt           </dev/null 2>&1 \
@@ -222,8 +243,8 @@ _diag_collect_kubectl() {
       {
         echo "## secure environment workload logs NOT collected"
         echo "Could not list the secure environment's workload Deployments in namespace '$ns' by release label"
-        echo "(app.kubernetes.io/instance=$ns). Deployments carrying that label:"
-        kubectl get deployment -n "$ns" -l "app.kubernetes.io/instance=$ns" $kt 2>&1
+        echo "(app.kubernetes.io/instance=$rel). Deployments carrying that label:"
+        kubectl get deployment -n "$ns" -l "app.kubernetes.io/instance=$rel" $kt 2>&1
       } > "$d/logs/workloads-unresolved.txt" 2>&1
     fi
     # The resource-monitor DaemonSet is READ too: the chart puts it in the
@@ -234,10 +255,10 @@ _diag_collect_kubectl() {
     else
       {
         echo "## resource-monitor logs NOT collected"
-        echo "Could not find exactly one DaemonSet of release '$ns' (app.kubernetes.io/instance=$ns, any namespace)"
+        echo "Could not find exactly one DaemonSet of release '$rel' (app.kubernetes.io/instance=$rel, any namespace)"
         echo "whose pods run the '$_TB_RESOURCE_MONITOR_CONTAINER' container. None is expected when the"
         echo "chart runs with the resource-monitor disabled. DaemonSets carrying that label:"
-        kubectl get daemonset -A -l "app.kubernetes.io/instance=$ns" $kt 2>&1
+        kubectl get daemonset -A -l "app.kubernetes.io/instance=$rel" $kt 2>&1
       } > "$d/logs/resource-monitor-unresolved.txt" 2>&1
     fi
   fi
@@ -250,12 +271,12 @@ _diag_collect_helm() {
   if has helm && { ! has kubectl || kubectl cluster-info --request-timeout=5s >/dev/null 2>&1; }; then
     # NOTE: deliberately NOT collecting `helm get manifest` (base64 Secrets the
     # redaction can't see); the values reach the bundle only via _diag_values_view.
-    local hrc
+    local hrc rel; rel="$(_client_release_in "$ns")"
     {
       echo "## helm list -A";          helm list -A 2>&1
-      echo; echo "## helm get values $ns (values outside TB_DIAG_VALUES_KEEP: ${TB_DIAG_VALUE_HIDDEN})"
+      echo; echo "## helm get values $rel (values outside TB_DIAG_VALUES_KEEP: ${TB_DIAG_VALUE_HIDDEN})"
       hrc=0
-      ( set -o pipefail; helm get values "$ns" -n "$ns" 2>/dev/null </dev/null | _diag_values_view ) || hrc=$?
+      ( set -o pipefail; helm get values "$rel" -n "$ns" 2>/dev/null </dev/null | _diag_values_view ) || hrc=$?
       [[ "$hrc" -eq 0 ]] || echo "(helm exit $hrc)"
     } > "$d/04-helm.txt" 2>&1
   elif has helm; then
@@ -295,17 +316,17 @@ run_diagnose() {
     ns="$(kubectl get pods -A $kt 2>/dev/null | awk '/-jobs-manager/{print $1; exit}')"
   fi
   [[ -z "$ns" ]] && ns="default"
+  if has kubectl && kubectl cluster-info $kt >/dev/null 2>&1; then detect_installed_client; fi   # for _client_release_in
 
   # Surface the client version first — the #1 thing support needs to know.
   local cver; cver="$(_chart_version "$ns")"
   info "secure environment version: ${cver:-unknown}   (namespace: $ns)"
   info "Collecting diagnostics — this is safe; credentials are redacted before the file is written."
 
-  # Host audit — read-only capability/privilege probe + install tier.
-  # --diagnose installs nothing, so showing the detected tier here is honest and
-  # useful for support. Guarded: a stale bootstrap may not have fetched probe.sh.
-  # Sets PROBE_*/INSTALL_TIER, which the 00-host.txt section below records. The panel
-  # is shown here, where host_audit would put it in the log on a terminal.
+  # Host audit — read-only capability/privilege probe + install tier, honest and useful
+  # here: --diagnose installs nothing. Guarded: a stale bootstrap may not have fetched
+  # probe.sh. Sets PROBE_*/INSTALL_TIER, which the 00-host.txt section below records. The
+  # panel is shown here, where host_audit would put it in the log on a terminal.
   # The substrate resolves first: the tier classifier reads it (a Mac is the macOS node
   # only once it resolves k3s), and --diagnose runs before install-k8s.sh's own resolve.
   if declare -F tb_substrate_resolve >/dev/null 2>&1; then
@@ -374,20 +395,31 @@ run_diagnose() {
   _tb_trace_on
 
   # ── REDACT every collected file, THEN archive ──
-  _redact_tree "$d"
+  _diag_archive "$outdir" "tracebloc-diagnose-$ts" "$base/tracebloc-diagnose-$ts.tgz"
+}
 
-  local bundle="$base/tracebloc-diagnose-$ts.tgz"
-  tar -czf "$bundle" -C "$outdir" "tracebloc-diagnose-$ts" 2>/dev/null
+# _diag_archive OUTDIR NAME BUNDLE -- run_diagnose's last stage: redact OUTDIR/NAME, archive
+# it as BUNDLE, delete OUTDIR. Says "saved" only when every file was redacted and tar
+# succeeded; otherwise no archive stays and the status is 1.
+_diag_archive() {
+  local outdir="$1" name="$2" bundle="$3" failed=""
+  if ! _redact_tree "$outdir/$name"; then
+    failed="Could not remove credentials from every collected file, so no diagnostics archive was written."
+  elif ! tar -czf "$bundle" -C "$outdir" "$name" 2>/dev/null || [[ ! -f "$bundle" ]]; then
+    rm -f "$bundle" 2>/dev/null
+    failed="Could not create the diagnostics archive."
+  fi
   rm -rf "$outdir" 2>/dev/null
   tb_scratch_reap
 
   echo ""
-  if [[ -f "$bundle" ]]; then
-    success "Diagnostics saved (credentials redacted):"
-    echo "    $bundle"
-    hint "Send this file to tracebloc support — it has logs + status with passwords removed."
-    return 0
+  if [[ -n "$failed" ]]; then
+    echo "  $failed" >&2
+    echo "  Check the free disk space in ${TMPDIR:-/tmp} and ${bundle%/*}, then run --diagnose again." >&2
+    return 1
   fi
-  echo "  Could not create the diagnostics archive." >&2
-  return 1
+  success "Diagnostics saved (credentials redacted):"
+  echo "    $bundle"
+  hint "Send this file to tracebloc support — it has logs + status with passwords removed."
+  return 0
 }

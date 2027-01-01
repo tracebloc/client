@@ -445,6 +445,82 @@ function Stop-KeepaliveTaskRefused {
   Stop-Setup -What $what -Next "Ask your IT team to let your account create scheduled tasks,`nthen run the installer again:" -Reason "$why Ask your IT team to let this account create scheduled tasks, then run this installer again as yourself."
 }
 
+# The settings the distro path does not use, and why: one that is set is said
+# (Write-CoreSettingsNotUsed), never dropped without a word. Only the
+# TRACEBLOC_ names: the legacy ones are generic (CLUSTER_NAME, SERVERS) and can be
+# set for other tools.
+$CoreSettingsNotUsed = [ordered]@{
+  TRACEBLOC_CLUSTER_NAME      = 'the tracebloc WSL distro runs one cluster, tracebloc'
+  TRACEBLOC_SERVERS           = 'the tracebloc WSL distro runs one node'
+  TRACEBLOC_AGENTS            = 'the tracebloc WSL distro runs one node'
+  TRACEBLOC_K3D_VERSION       = 'the tracebloc WSL distro does not use k3d'
+  TRACEBLOC_K8S_VERSION       = "the tracebloc WSL distro's image carries its Kubernetes version"
+  TRACEBLOC_HELM_VERSION      = 'the tracebloc WSL distro uses the Helm version the installer pins'
+  TRACEBLOC_STORAGE_MODE      = 'the tracebloc WSL distro keeps datasets inside its node'
+  TRACEBLOC_HOST_DATA_DIR     = "tracebloc keeps its data on the tracebloc WSL distro's own disk"
+  TRACEBLOC_HOST_DATASET_DIR  = 'a separate dataset folder is not supported on Windows yet'
+  TRACEBLOC_LAUNCH_PATH       = "the core captures the distro's own launch PATH"
+  TRACEBLOC_SKIP_REBOOT_PROMPT = 'nothing installs a GPU driver in the tracebloc WSL distro, so there is no reboot to skip'
+  TRACEBLOC_ALLOW_NETWORK_FS  = "tracebloc keeps its data on the tracebloc WSL distro's own disk, never a network one"
+  TRACEBLOC_CHART_PATH        = 'a chart folder on Windows is not handed to the distro'
+  TRACEBLOC_VALUES_FILE       = 'a values file on Windows is not handed to the distro'
+  TRACEBLOC_SKIP_AUTOSTART    = 'on Windows tracebloc always starts when you sign in'
+  TRACEBLOC_LOCAL_API         = 'the local dashboard port is not set up on Windows'
+  TRACEBLOC_LOCAL_API_HOST_PORT = 'the local dashboard port is not set up on Windows'
+  TRACEBLOC_LOCAL_API_NODE_PORT = 'the local dashboard port is not set up on Windows'
+}
+
+# Says each setting in $CoreSettingsNotUsed that is set, and why the distro path
+# does not use it. Once, before the core's first run.
+function Write-CoreSettingsNotUsed {
+  foreach ($name in $CoreSettingsNotUsed.Keys) {
+    if ([Environment]::GetEnvironmentVariable($name)) {
+      Warn "$name is set, but the install in the tracebloc WSL distro does not use it: $($CoreSettingsNotUsed[$name])."
+    }
+  }
+}
+
+# What the bootstrap and the CLI's upgrade set for this run themselves: not the
+# user's to set again.
+$RunOwnVars = @('TRACEBLOC_INSTALL_REF', 'TRACEBLOC_HOST_LOG', 'TRACEBLOC_COSIGN', 'TRACEBLOC_SHELL_STAYS', 'TRACEBLOC_UPGRADE_CLI', 'TRACEBLOC_PESTER')
+
+# Whether a new window has NAME at VALUE again after a restart: Windows keeps it for
+# this user or this machine. A seam: off Windows neither store exists.
+function Test-SettingPersisted {
+  param([string]$Name, [string]$Value)
+  foreach ($scope in 'User', 'Machine') {
+    if ([Environment]::GetEnvironmentVariable($Name, $scope) -ceq $Value) { return $true }
+  }
+  return $false
+}
+
+# The names, never the values, of the settings a restart clears: each tracebloc
+# setting, telemetry opt-out, proxy and CA variable set in this window alone. One the
+# install does not use ($CoreSettingsNotUsed) is not asked for again.
+function Get-SettingsLostAtRestart {
+  $others = @($CorePassThroughVars) + @($CoreWslEnvVars) + @('CURL_CA_BUNDLE', 'KUBECONFIG')
+  $vars = [Environment]::GetEnvironmentVariables()
+  return @(foreach ($name in @($vars.Keys | Sort-Object)) {
+    if ($name -notlike 'TRACEBLOC_*' -and $others -notcontains $name) { continue }
+    if ($RunOwnVars -contains $name -or @($CoreSettingsNotUsed.Keys) -contains $name) { continue }
+    if (-not $vars[$name] -or (Test-SettingPersisted -Name $name -Value $vars[$name])) { continue }
+    $name
+  })
+}
+
+# NEXT, the lines a stop that asks for a restart ends with, after the settings it clears.
+function Add-SettingsLostAtRestart {
+  param([string]$Next)
+  $lost = @(Get-SettingsLostAtRestart)
+  if (-not $lost.Count) { return $Next }
+  return "A restart clears the settings you made in this window.`nAfter it, set these again in the new one:`n" + (@($lost | ForEach-Object { "  $_" }) -join "`n") + "`n`n$Next"
+}
+
+# The end of a run Windows needs a restart for: not a failure, so ⚠ and no log.
+function Write-RestartNeeded {
+  Write-SetupEnd -Glyph ([char]0x26A0) -Color Yellow -Head 'Restart Windows to finish turning on WSL' -Next (Add-SettingsLostAtRestart -Next 'Then run the installer again; it continues from here:') -NoLog
+}
+
 # 'ready', or 'restart' (a restart is needed first: the caller stops with the
 # reboot handoff code). Every other outcome throws its own named refusal.
 function Confirm-WslReady {
@@ -545,7 +621,7 @@ Then run the installer again:" -Reason "Virtualization is turned off in this com
     # An update turns nothing on, so it is no reason to ask for a restart: only
     # Windows' own pending flag is.
     if ($wasOld -and $w.State -eq 'old') {
-      Stop-Setup -What "WSL is still older than $MinVersion after its update" -Next "Restart Windows, as the update may need it, then run the installer again.`nIf it stops here again, ask an administrator to run this once:" -Command $cmd -Reason "This computer needs WSL $MinVersion or newer, and after $cmd $($w.Why). The update may need a restart: restart Windows, then run this installer again. If it stops here again: $itLead $cmd"
+      Stop-Setup -What "WSL is still older than $MinVersion after its update" -Next (Add-SettingsLostAtRestart -Next "Restart Windows, as the update may need it, then run the installer again.`nIf it stops here again, ask an administrator to run this once:") -Command $cmd -Reason "This computer needs WSL $MinVersion or newer, and after $cmd $($w.Why). The update may need a restart: restart Windows, then run this installer again. If it stops here again: $itLead $cmd"
     }
     if ($wasOld -and $w.State -ne 'pending') {
       Stop-Setup -What "WSL isn't ready after its update" -Next 'Run the installer again:' -Reason "WSL was updated with $cmd, and it is not ready: $($w.Why). Run this installer again."

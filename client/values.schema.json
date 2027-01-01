@@ -19,7 +19,7 @@
             "staging",
             "production"
           ],
-          "description": "CANONICAL name. Environment identifier and image tag. Canonical values are `stg`, `prod`; the documented aliases `staging`/`production` are accepted and normalized (matching client-runtime proxy_config.ENV_ALIASES). `dev`/`development` name the retired dev environment: listed so the chart's own refusal, which names staging, is the error you read. Empty means 'unset' and resolves to prod. THE LIST IS CLOSED (enum above): anything else is rejected at install/upgrade time rather than passed through as a literal image tag. Read alias-first against the legacy `CLIENT_ENV` (a non-empty TRACEBLOC_ENV wins; otherwise a non-empty CLIENT_ENV; a blank value on either name is 'unset', same as CLIENT_ENV alone always meant); remove_by 2026-12-31, after which CLIENT_ENV stops being read. Load-bearing in four places (control-plane image tags, images.ingestor.channelTags, the per-environment gate defaults, the prod digest pin), validated in none but tracebloc.clientEnv."
+          "description": "CANONICAL name. Environment identifier and image tag. Canonical values are `stg`, `prod`; the documented aliases `staging`/`production` are accepted and normalized (matching client-runtime proxy_config.ENV_ALIASES). `dev`/`development` name the retired dev environment: listed so the chart's own refusal, which names staging, is the error you read. Empty means 'unset' and resolves to prod. THE LIST IS CLOSED (enum above): anything else is rejected at install/upgrade time rather than passed through as a literal image tag. Read alias-first against the legacy `CLIENT_ENV` (a non-empty TRACEBLOC_ENV wins; otherwise a non-empty CLIENT_ENV; a blank value on either name is 'unset', same as CLIENT_ENV alone always meant); remove_by 2027-06-30, after which CLIENT_ENV stops being read. Load-bearing in four places (control-plane image tags, images.ingestor.channelTags, the per-environment gate defaults, the prod digest pin), validated in none but tracebloc.clientEnv."
         },
         "CLIENT_ENV": {
           "type": "string",
@@ -33,7 +33,7 @@
             "staging",
             "production"
           ],
-          "description": "LEGACY alias for TRACEBLOC_ENV -- prefer TRACEBLOC_ENV in new values files. remove_by: 2026-12-31. Read only when TRACEBLOC_ENV is absent or empty; a blank CLIENT_ENV is also treated as unset (resolves to prod), same as it always has. Canonical values are `stg`, `prod`; the documented aliases `staging`/`production` are accepted and normalized (matching client-runtime proxy_config.ENV_ALIASES). `dev`/`development` name the retired dev environment: listed so the chart's own refusal, which names staging, is the error you read. THE LIST IS CLOSED (enum above): anything else is rejected at install/upgrade time rather than passed through as a literal image tag. It used to be open, and an out-of-vocabulary value did not degrade -- it silently reconfigured the secure environment: it became the tag for three control-plane images (no `:prd`/`:qa` tag is published), it missed `images.ingestor.channelTags` so the ingestor fell to the last-resort literal, it missed `serviceDbAccountsByEnv` so no service DB account was provisioned, AND it dropped the prod digest pin, which applies only where the env resolves to exactly `prod`. Load-bearing in four places, validated in none but tracebloc.clientEnv."
+          "description": "LEGACY alias for TRACEBLOC_ENV -- prefer TRACEBLOC_ENV in new values files. remove_by: 2027-06-30. Read only when TRACEBLOC_ENV is absent or empty; a blank CLIENT_ENV is also treated as unset (resolves to prod), same as it always has. Canonical values are `stg`, `prod`; the documented aliases `staging`/`production` are accepted and normalized (matching client-runtime proxy_config.ENV_ALIASES). `dev`/`development` name the retired dev environment: listed so the chart's own refusal, which names staging, is the error you read. THE LIST IS CLOSED (enum above): anything else is rejected at install/upgrade time rather than passed through as a literal image tag. It used to be open, and an out-of-vocabulary value did not degrade -- it silently reconfigured the secure environment: it became the tag for three control-plane images (no `:prd`/`:qa` tag is published), it missed `images.ingestor.channelTags` so the ingestor fell to the last-resort literal, it missed `serviceDbAccountsByEnv` so no service DB account was provisioned, AND it dropped the prod digest pin, which applies only where the env resolves to exactly `prod`. Load-bearing in four places, validated in none but tracebloc.clientEnv."
         },
         "HTTP_PROXY_HOST": {
           "type": "string"
@@ -42,10 +42,12 @@
           "type": "string"
         },
         "HTTP_PROXY_USERNAME": {
-          "type": "string"
+          "type": "string",
+          "description": "Proxy login name, URL-encoded: it goes into the proxy URL as written. Write @ as %40, / as %2F, # as %23, ? as %3F, : as %3A and a literal % as %25. A raw @ / # ? or : is refused on install and warned about on upgrade; the check is in the templates, not a pattern here, because a schema refusal would also stop the upgrades of a release that already stores a raw value."
         },
         "HTTP_PROXY_PASSWORD": {
-          "type": "string"
+          "type": "string",
+          "description": "Proxy password, URL-encoded: it goes into the proxy URL as written. Write @ as %40, / as %2F, # as %23, ? as %3F and a literal % as %25: p@ss/w#1 is p%40ss%2Fw%231. A raw @ / # or ? is refused on install and warned about on upgrade (see HTTP_PROXY_USERNAME)."
         },
         "RESOURCE_REQUESTS": {
           "type": "string",
@@ -506,7 +508,7 @@
         "boolean",
         "object"
       ],
-      "description": "Deploy the resource-monitor DaemonSet. Prefer the object form `resourceMonitor.enabled: <bool>`; the legacy scalar `resourceMonitor: <bool>` (and `--set resourceMonitor=true`) is still accepted through the alias window (remove_by: 2026-12-31) — see tracebloc.resourceMonitorEnabled. Defaults to enabled.",
+      "description": "Deploy the resource-monitor DaemonSet. Prefer the object form `resourceMonitor.enabled: <bool>`; the legacy scalar `resourceMonitor: <bool>` (and `--set resourceMonitor=true`) is still accepted through the alias window (remove_by: 2027-06-30) — see tracebloc.resourceMonitorEnabled. Defaults to enabled.",
       "properties": {
         "enabled": {
           "type": "boolean",
@@ -2487,7 +2489,7 @@
       "type": "string",
       "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
       "maxLength": 53,
-      "description": "Rename the resources this chart creates without uninstall + reinstall. Unset resolves to .Release.Name verbatim, so leaving it alone is byte-identical to before it existed. Renames RESOURCES, not the Helm release: app.kubernetes.io/instance, meta.helm.sh/release-name and the RELEASE_NAME env keep the release name, and release-scoped on-disk paths keep it too because a path is a location, not a name. Changing it on an existing install is a migration (Helm renames as delete + create), not a config tweak. THE PATTERN AND LENGTH ARE THE ONES HELM ENFORCES ON THE VALUE THIS REPLACES: a release name is a DNS-1123 label capped at 53 characters, so without them this key was a strictly weaker gate than the thing it substitutes for. A value like Bad_Name! templated clean and then failed object-by-object at the API server, mid-install, leaving a partly-created release. Declared here so it fails at template time, by name. THE EMPTY STRING IS ACCEPTED EXPLICITLY: the template treats it as unset (default .Release.Name .Values.fullnameOverride) and values.yaml ships `fullnameOverride: \"\"` as its commented example, so a pattern requiring at least one character would reject the chart's own documented line if uncommented verbatim (Arturo). CHANGING IT ON A LIVE RELEASE IS REFUSED at template time by secrets.yaml, not merely discouraged - earlier prose here called it a migration, which invited planning one the chart will not start."
+      "description": "Rename the resources this chart creates without uninstall + reinstall. Unset resolves to .Release.Name verbatim, so leaving it alone is byte-identical to before it existed. Renames RESOURCES, not the Helm release: app.kubernetes.io/instance, meta.helm.sh/release-name and the RELEASE_NAME env keep the release name, and release-scoped on-disk paths keep it too because a path is a location, not a name. Changing it on an existing install is a migration (Helm renames as delete + create), not a config tweak. THE PATTERN AND LENGTH ARE THE ONES HELM ENFORCES ON THE VALUE THIS REPLACES: a release name is a DNS-1123 label capped at 53 characters, so without them this key was a strictly weaker gate than the thing it substitutes for. A value like Bad_Name! templated clean and then failed object-by-object at the API server, mid-install, leaving a partly-created release. Declared here so it fails at template time, by name. THE EMPTY STRING IS ACCEPTED EXPLICITLY: the template treats it as unset (default .Release.Name .Values.fullnameOverride) and values.yaml ships `fullnameOverride: \"\"` as its commented example, so a pattern requiring at least one character would reject the chart's own documented line if uncommented verbatim. CHANGING IT ON A LIVE RELEASE IS REFUSED at template time by secrets.yaml, not merely discouraged - earlier prose here called it a migration, which invited planning one the chart will not start."
     },
     "telemetryCollector": {
       "type": [

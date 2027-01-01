@@ -20,9 +20,7 @@ _log_cluster_status() {
 # TRACEBLOC_CLIENT_STATE so the summary reports the truth instead of an unconditional
 # "installed successfully":
 #   connected | starting | bad_creds | image_pull | image_pull_ca | crash | cluster_unreachable
-# (image_pull_ca is the TLS-inspecting-network case. It was added to
-# _diagnose_not_ready and not to this list; the vocabulary-agreement
-# guard derives the set from the function and caught the omission.)
+# (image_pull_ca is the TLS-inspecting-network case.)
 # Empty until wait_for_client_ready runs — so install_cleanup can distinguish an
 # early failure (before the readiness gate, TRACEBLOC_CLIENT_STATE still empty) from a
 # reported outcome, and still print the "check the log / safe to re-run" hint.
@@ -141,7 +139,7 @@ _client_ready_try() {
   # "✔ Online" once jobs-manager is up, never a line for the services alone.
   local ns="$1" rows role d
   if ! rows="$(_client_workloads "$ns")"; then
-    log "Could not list the secure environment's workload Deployments in namespace ${ns} (release label app.kubernetes.io/instance=${ns}); treating it as not Ready."
+    log "Could not list the secure environment's workload Deployments in namespace ${ns} (release label app.kubernetes.io/instance=$(_client_release_in "$ns")); treating it as not Ready."
     return 1
   fi
   tb_live_detail ""
@@ -200,13 +198,10 @@ _diagnose_not_ready() {
   fi
   pods="$(kubectl get pods -n "$ns" --request-timeout=5s 2>/dev/null)" || { printf 'cluster_unreachable'; return; }
   if grep -qiE 'ImagePullBackOff|ErrImagePull|InvalidImageName' <<<"$pods"; then
-    # On a TLS-inspecting network the pull fails x509 because the nodes don't trust
-    # the corporate CA. Distinguish it from a generic pull error so the
-    # remedy can name the CA + the env var, not a vague "retry".
-    # Scope the x509 test to the image-pull failure event itself, not any stray
-    # x509 event elsewhere in the ns — a stale/unrelated x509 event must not steer
-    # the user into a delete+recreate for the wrong reason (reviewer). kubectl
-    # prints one event per line, so an x509 on a pull-failure line is that pull.
+    # On a TLS-inspecting network the pull fails x509, as the nodes don't trust the
+    # corporate CA: told apart from a generic pull error, so the remedy names the CA.
+    # Read only on the pull-failure event (kubectl prints one per line): a stale or
+    # unrelated x509 event in the ns must not give the user the wrong remedy.
     local events pull_fail
     events="$(kubectl get events -n "$ns" --request-timeout=5s 2>/dev/null || true)"
     pull_fail="$(printf '%s\n' "$events" | grep -iE 'failed to pull|ErrImagePull' || true)"
@@ -414,12 +409,12 @@ _mysql_first_boot_settle() {
   [[ -n "$ended" ]]
 }
 
-# _helm_release_revision NS -- the release's newest revision (the release is
-# named after its namespace), or nothing when helm cannot say. Bounded: helm has
+# _helm_release_revision NS -- the newest revision of the release in NS
+# (_client_release_in), or nothing when helm cannot say. Bounded: helm has
 # no request timeout, and a wedged API must not hang the summary.
 _helm_release_revision() {
   local h
-  h="$(_bounded 20 helm history "$1" -n "$1" --max 1 -o json 2>/dev/null || true)"
+  h="$(_bounded 20 helm history "$(_client_release_in "$1")" -n "$1" --max 1 -o json 2>/dev/null || true)"
   [[ "$h" =~ \"revision\":([0-9]+) ]] && printf '%s' "${BASH_REMATCH[1]}"
   return 0
 }
@@ -476,6 +471,13 @@ _mysql_incomplete_summary() {
   echo -e "  Logs:     ${TB_CMD}$(tb_kubectl_shown) logs -n ${ns} deploy/mysql-client -c mysql-first-boot${RESET}"
 }
 
+# _summary_logs_line -- the failure screens' Logs line: the folder this run's log is in,
+# --data-dir's included. No line when the run keeps no log file.
+_summary_logs_line() {
+  local d; d="$(_summary_log_dir)"
+  if [[ -n "$d" ]]; then echo -e "  Logs:     ${DIM}${d}${RESET}"; fi
+}
+
 # _crash_or_pull_summary NS -- the image_pull and crash outcomes, but for the one
 # _mysql_incomplete_summary names.
 _crash_or_pull_summary() {
@@ -485,7 +487,7 @@ _crash_or_pull_summary() {
   echo -e "  ${TB_ERR}✖ Setup didn't finish — ${reason}.${RESET}" >&2
   echo ""
   echo -e "  Inspect:  ${TB_CMD}$(tb_kubectl_shown) get pods -n ${1}${RESET}"
-  echo -e "  Logs:     ${DIM}~/.tracebloc/install-*.log${RESET}"
+  _summary_logs_line
   echo -e "  ${DIM}Re-running this installer is safe.${RESET}"
 }
 
@@ -496,7 +498,7 @@ _mysql_crash_summary() {
   echo ""
   echo -e "  See why:  ${TB_CMD}$(tb_kubectl_shown) logs -n ${1} deploy/mysql-client -c ${2}${RESET}"
   echo -e "  Inspect:  ${TB_CMD}$(tb_kubectl_shown) get pods -n ${1} -l app=mysql-client${RESET}"
-  echo -e "  Logs:     ${DIM}~/.tracebloc/install-*.log${RESET}"
+  _summary_logs_line
   echo -e "  ${DIM}Re-running this installer is safe.${RESET}"
 }
 
@@ -846,16 +848,6 @@ _prepull_summary_line() {
   return 0
 }
 
-# _summary_log_dir -- the folder this run's log is in (LOG_FILE), the home folder as ~;
-# nothing when the run keeps no log file.
-_summary_log_dir() {
-  local f="${LOG_FILE:-}" d
-  [[ "$f" == /* && -f "$f" ]] || return 0
-  d="${f%/*}"; d="${d:-/}"
-  if [[ -n "${HOME:-}" && ( "$d" == "$HOME" || "$d" == "$HOME"/* ) ]]; then d="~${d#"$HOME"}"; fi
-  printf '%s' "$d"
-}
-
 # _summary_row LABEL VALUE -- one row of the connected summary, the values in a column.
 _summary_row() {
   printf '  %b%-15s%b%s\n' "${TB_LABEL}" "$1" "${RESET}" "$2"
@@ -972,6 +964,33 @@ _summary_connected() {
   _summary_footer "$logdisp" "$ns" >>"${LOG_FILE:-/dev/null}" 2>&1
 }
 
+# _summary_bad_creds — step f on a refused credential. A client signed in by browser never
+# had a password to check: the credential is this machine's, and a re-run issues a new one
+# (assess.sh assess_stage_recheck). The Windows installer's client run cannot tell whose
+# pair it was handed, so it says both. Any other run was given the pair.
+_summary_bad_creds() {
+  local again="Re-run this installer ${DIM}(safe to re-run)${RESET}"
+  if [[ "${TRACEBLOC_CLI_SIGNED_IN:-}" == 1 ]]; then
+    echo -e "  ${TB_ERR}✖ Couldn't connect — tracebloc refused this machine's credential.${RESET}" >&2
+    echo ""
+    echo -e "  The environment installed, but it can't sign in to tracebloc."
+    echo -e "    1. ${again}: it issues this machine a new credential"
+    echo -e "    2. If it is refused again, email support@tracebloc.io the support bundle from"
+    echo -e "       ${TB_CMD}tracebloc doctor --diagnose${RESET}"
+    return
+  fi
+  echo -e "  ${TB_ERR}✖ Couldn't connect — your Client ID or password was rejected.${RESET}" >&2
+  echo ""
+  echo -e "  The environment installed, but tracebloc refused those credentials."
+  if [[ -n "${TRACEBLOC_STDIN_CRED_FILE:-}" ]]; then
+    echo -e "    1. If you set the pair yourself, check it against the credential file \`tracebloc client create\` wrote"
+    echo -e "    2. ${again}: if you signed in by browser, it issues a new one"
+    return
+  fi
+  echo -e "    1. Check them against the credential file \`tracebloc client create\` wrote"
+  echo -e "    2. ${again}"
+}
+
 print_summary() {
   # NVIDIA "GPU mode" only when the GPU was WIRED into the cluster (_gpu_wired): a
   # detected-but-not-wired GPU runs CPU-only. AMD keys on detection.
@@ -1043,34 +1062,35 @@ print_summary() {
       fi
       ;;
     bad_creds)
-      echo -e "  ${TB_ERR}✖ Couldn't connect — your Client ID or password was rejected.${RESET}" >&2
-      echo ""
-      echo -e "  The environment installed, but tracebloc refused those credentials."
-      echo -e "    1. Check them against the credential file \`tracebloc client create\` wrote"
-      echo -e "    2. Re-run this installer ${DIM}(safe to re-run)${RESET}"
+      _summary_bad_creds
       ;;
     image_pull_ca)
       echo -e "  ${TB_ERR}✖ Setup didn't finish — the cluster does not trust your network's TLS-inspection CA.${RESET}" >&2
       echo ""
       echo -e "  Your network intercepts HTTPS (break-and-inspect), so the in-cluster image"
-      echo -e "  pulls fail certificate validation (x509). Point the installer at your"
-      if [[ "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "k3s" && "$OS" == "Darwin" ]]; then
-        # The macOS node takes the CA's roots by path (_mac_ct_node_ca), and new roots
-        # recreate it on its volume, so a re-run with the CA is the whole remedy:
-        # nothing is released and nothing is deleted.
-        echo -e "  corporate CA bundle so the VM that runs tracebloc on this Mac trusts it."
-        echo -e "  Re-running with the CA recreates the VM with it, and keeps the VM's data:"
+      if tb_in_wsl_distro; then
+        # install-wsl-distro.ps1 (Add-WslHostRootTrust) copies Windows' trusted roots into
+        # the distro on every run and restarts k3s, so the CA goes there. All PowerShell.
+        echo -e "  pulls fail certificate validation (x509). Add your corporate CA to Windows'"
+        echo -e "  trusted root certificates (ask your IT team if unsure), then run the installer again:"
+        echo -e "    ${TB_CMD}${TB_INSTALL_CMD:-irm https://tracebloc.io/i.ps1 | iex}${RESET}"
+        echo -e "  Inspect:  ${TB_CMD}$(tb_kubectl_shown) get events -n ${ns} | findstr /i x509${RESET}"
       else
-        # Native k3s reads the CA from /etc/rancher/k3s/registries.yaml each time
-        # the k3s service starts, so a re-run that writes it is the whole remedy:
-        # nothing is released and nothing is deleted.
-        echo -e "  corporate CA bundle so k3s trusts it. k3s reads the CA each time its"
-        echo -e "  service starts, so re-running with the CA rewrites it and restarts k3s"
-        echo -e "  (systemctl restart k3s):"
+        echo -e "  pulls fail certificate validation (x509). Point the installer at your"
+        if [[ "${TRACEBLOC_SUBSTRATE_RESOLVED:-}" == "k3s" && "$OS" == "Darwin" ]]; then
+          # The macOS node takes the CA's roots by path (_mac_ct_node_ca): new ones recreate it.
+          echo -e "  corporate CA bundle so the VM that runs tracebloc on this Mac trusts it."
+          echo -e "  Re-running with the CA recreates the VM with it, and keeps the VM's data:"
+        else
+          # Native k3s reads the CA from /etc/rancher/k3s/registries.yaml at each start.
+          echo -e "  corporate CA bundle so k3s trusts it. k3s reads the CA each time its"
+          echo -e "  service starts, so re-running with the CA rewrites it and restarts k3s"
+          echo -e "  (systemctl restart k3s):"
+        fi
+        echo -e "    ${TB_CMD}TRACEBLOC_CA_BUNDLE=/path/to/corporate-ca.pem ${TB_INSTALL_CMD:-$_TB_RERUN_CMD}${RESET}"
+        echo -e "  ${DIM}(CURL_CA_BUNDLE is also honored, in a file that holds the standard CAs too.) Ask your IT team for the bundle if unsure.${RESET}"
+        echo -e "  Inspect:  ${TB_CMD}$(tb_kubectl_shown) get events -n ${ns} | grep -i x509${RESET}"
       fi
-      echo -e "    ${TB_CMD}TRACEBLOC_CA_BUNDLE=/path/to/corporate-ca.pem ${TB_INSTALL_CMD:-./install.sh}${RESET}"
-      echo -e "  ${DIM}(CURL_CA_BUNDLE is also honored, in a file that holds the standard CAs too.) Ask your IT team for the bundle if unsure.${RESET}"
-      echo -e "  Inspect:  ${TB_CMD}$(tb_kubectl_shown) get events -n ${ns} | grep -i x509${RESET}"
       echo -e "  ${DIM}Re-running this installer is safe.${RESET}"
       ;;
     crash)
@@ -1092,7 +1112,7 @@ print_summary() {
       echo ""
       echo -e "  It didn't answer, so the installer can't tell whether it is running."
       echo -e "  Check it: ${TB_CMD}$(tb_kubectl_shown) cluster-info${RESET}"
-      echo -e "  Logs:     ${DIM}~/.tracebloc/install-*.log${RESET}"
+      _summary_logs_line
       echo -e "  Once it answers, re-run this installer. ${DIM}Re-running is safe.${RESET}"
       ;;
   esac

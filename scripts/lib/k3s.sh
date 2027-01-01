@@ -725,6 +725,16 @@ TB_K3S_UNINSTALL_PATH="/usr/local/bin/k3s-uninstall.sh"
 # the record lists it as a `file` for delete to remove.
 TB_K3S_NODE_PASSWORD_PATH="/etc/rancher/node/password"
 
+# _native_k3s_apt_index -- an apt image that ships no package lists cannot find any
+# package: refresh its index before the first install. install_system_deps refreshed it
+# already when a system tool was missing (MISSING_PKGS), so one run asks once.
+# TRACEBLOC_APT_LISTS_DIR is the TEST SEAM: apt's lists directory.
+_native_k3s_apt_index() {
+  has apt-get && [[ -z "${MISSING_PKGS[*]:-}" ]] || return 0
+  if compgen -G "${TRACEBLOC_APT_LISTS_DIR:-/var/lib/apt/lists}/*_Packages*" >/dev/null; then return 0; fi
+  _pm_update_bounded
+}
+
 # _native_k3s_ensure_firewall_tool -- the host firewall (1.1c) needs nft, or iptables
 # with ip6tables, and minimal cloud images ship none of them: RHEL 8.10 and Amazon
 # Linux 2023 have no nft, no iptables and no firewalld (S-R2).
@@ -735,6 +745,7 @@ TB_K3S_NODE_PASSWORD_PATH="/etc/rancher/node/password"
 # file installed (_native_k3s_ensure_bridge_module), and k3s loads it.
 _native_k3s_ensure_firewall_tool() {
   case "$(_native_k3s_fw_pick)" in nft|iptables) return 0 ;; esac
+  _native_k3s_apt_index
   # Bounded: a stalled package mirror hung here behind the
   # spinner with no message. Best-effort either way -- the firewall step still
   # refuses a host it cannot fence -- but a stall is named as one.
@@ -807,7 +818,9 @@ _native_k3s_ensure_bridge_module() {
   if (( rc == 124 )) && [[ -n "${_TB_SPIN_SURVIVORS:-}" ]]; then
     error "Installing the br_netfilter kernel module did not finish within 10 minutes, and the package manager is still running and holding the package lock. Wait for it to finish, check your network/proxy, then re-run prepare-host or the installer."
   elif (( rc == 124 )); then
-    warn "Installing the br_netfilter kernel module did not finish within 10 minutes -- the package mirror stalled. Run 'sudo ${pm} install kernel-modules-${dir##*/} kernel-modules-extra-${dir##*/}', then re-run the installer."
+    # Refused like the failed install below: k3s must not start without the module.
+    tb_fail_next "Installing the br_netfilter kernel module for kernel ${dir##*/} did not finish within 10 minutes: the package mirror stalled. Without it pods cannot reach the cluster's services.\nCheck your network or proxy, install the packages, and run the installer again:\n  sudo ${pm} install kernel-modules-${dir##*/} kernel-modules-extra-${dir##*/}" ""
+    error "Cannot continue: kernel ${dir##*/} has no br_netfilter module and installing it did not finish within 10 minutes."
   elif (( rc != 0 )); then
     # k3s cannot load a missing module: bridged pod traffic would skip kube-proxy's rules.
     # Refuse before k3s starts; never upgrade the kernel or reboot for the user. Only a repo
@@ -1132,7 +1145,7 @@ _native_k3s_ensure_running() {
   # already set up (its unit on disk) and stopped is started, so only that one is listed.
   if tb_root_planning && ! tb_root test -e "$TB_K3S_UNIT_PATH"; then return 0; fi
   log "native k3s: k3s is not running (systemd state '${state}'); starting it."
-  tb_root systemctl start k3s \
+  _native_k3s_systemctl start \
     || error "native k3s: k3s was not running (systemd state '${state}') and did not start. 'sudo systemctl status k3s' and 'sudo journalctl -u k3s' say why; it's safe to re-run this installer."
 }
 
@@ -1272,7 +1285,7 @@ _native_k3s_create_cluster() {
     else
       log "native k3s: an earlier run stopped before the k3s restart it owed; restarting k3s now."
     fi
-    tb_root systemctl restart k3s || error "k3s did not restart after its binary or configuration changed. 'sudo journalctl -u k3s' says why; it's safe to re-run this installer."
+    _native_k3s_systemctl restart || error "k3s did not restart after its binary or configuration changed. 'sudo journalctl -u k3s' says why; it's safe to re-run this installer."
   fi
   # Neither the script nor the restart above starts a stopped k3s on an unchanged re-run.
   _native_k3s_ensure_running

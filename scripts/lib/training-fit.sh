@@ -128,7 +128,7 @@ _mem_to_bytes() {
 # Provenance is normalised here: anything unrecognised, including absent, is
 # `unknown`, never a guess.
 _existing_training_values() {
-  local ns="${namespace:-}" out rc=0
+  local ns="${namespace:-}" out rc=0 rel; rel="$(_client_release_in "$ns")"
   [[ -n "$ns" ]] || return 0
   # A missing namespace means there is no release to carry. Only the API server's own
   # NotFound says so: "command not found" and a missing context do not.
@@ -165,7 +165,7 @@ _existing_training_values() {
   # Each key is its FIRST line, read whole; an empty RESOURCE_REQUESTS falls back to
   # LIMITS. No carried size prints nothing: nothing to attribute, the caller sizes
   # the machine.
-  out="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$ns" -n "$ns" 2>/dev/null </dev/null | awk '
+  out="$(set -o pipefail; _bounded "${TB_HELM_VALUES_TIMEOUT:-20}" helm get values "$rel" -n "$ns" 2>/dev/null </dev/null | awk '
     function val(   v) { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(sprintf("%c", 34), "", v); return v }
     /^[[:space:]]*RESOURCE_REQUESTS:/   && !sr { sr = 1; req = val() }
     /^[[:space:]]*RESOURCE_LIMITS:/     && !sl { sl = 1; lim = val() }
@@ -177,8 +177,8 @@ _existing_training_values() {
       printf "%s|%s", size, prov
     }')" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
-    if [[ "$(_helm_release_listed "$ns" "$ns")" == no ]]; then return 0; fi
-    log "Training size: the stored values of release '$ns' cannot be read (helm exit $rc)."
+    if [[ "$(_helm_release_listed "$rel" "$ns")" == no ]]; then return 0; fi
+    log "Training size: the stored values of release '$rel' cannot be read (helm exit $rc)."
     return 2
   fi
   printf '%s' "$out"

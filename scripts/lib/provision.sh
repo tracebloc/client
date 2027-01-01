@@ -95,16 +95,17 @@ _host_machine_name() {
   _trim_label "${raw%%.*}"
 }
 
-# _name_slug NAME -- NAME as `client create` makes a namespace of it (the CLI's
+# _name_slug NAME [MAX] -- NAME as `client create` makes a namespace of it (the CLI's
 # slug.Slugify), for ASCII: lowercase, every run of other
-# characters one "-", none at either end, _NAME_MAX at most. A name with letters outside
-# ASCII loses them here; the CLI transliterates them.
-_NAME_MAX=63
+# characters one "-", none at either end, MAX (else _NAME_MAX) at most. A name with letters
+# outside ASCII loses them here; the CLI transliterates them. The namespace is the Helm
+# release's name too, which Helm and the chart (fullnameOverride) stop at 53.
+_NAME_MAX=53
 _name_slug() {
   local s
   s="$(printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9' '-' | LC_ALL=C tr -s '-')"
   s="${s#-}"; s="${s%-}"
-  s="${s:0:$_NAME_MAX}"; s="${s%-}"
+  s="${s:0:${2:-$_NAME_MAX}}"; s="${s%-}"
   printf '%s' "$s"
 }
 
@@ -608,20 +609,12 @@ provision_client() {
   echo -e "  Sign in to connect this machine to tracebloc."
   _device_sign_in
   # shellcheck disable=SC2034  # consumed cross-file by install-cli.sh (setup_example_use_case)
-  TB_CLI_SIGNED_IN=1
+  TRACEBLOC_CLI_SIGNED_IN=1
 
   # Namespace of a client installed here that the signed-in account owns, when the
   # pre-flight below finds one: this run reconnects it rather than naming a new one.
-  local _reuse_ns=""
+  local _reuse_ns="" _reissue=0
   _provision_preflight_installed
-  # Mint the client + derive the namespace. --credential-file writes the secret to
-  # a 0600 file (never printed); we source it, hand it to Helm, then delete it (the
-  # secret's durable home is the Helm/cluster secret — RFC §7.9).
-  local cred_file="${host_data_dir}/client-credential.env"
-  # Register the path so install_cleanup removes it on ANY exit (error/signal)
-  # between mint and the explicit removal below — the secret must never linger.
-  _PROVISION_CRED_FILE="$cred_file"
-  rm -f "$cred_file"
   # Name this client, then provision. `client create` would prompt for the name
   # itself, but we redirect its output to the log below (the credential must never
   # reach the terminal), so it can't — collect the name here and pass it explicitly.
@@ -816,24 +809,38 @@ _provision_name_client() {
     fi
     error_said "No name was given" "A name for this secure environment is required to provision it. Re-run in a terminal to be prompted, or set TRACEBLOC_CLIENT_NAME (and optionally TRACEBLOC_CLIENT_LOCATION) for an unattended install."
   fi
+  # Shortened before the create: registered longer, it could never install. A reused client keeps its name.
+  local _name_whole; _name_whole="$(_name_slug "$client_name" "${#client_name}")"
+  if [[ -z "$_reuse_ns" ]] && (( ${#_name_whole} > _NAME_MAX )); then
+    client_name="$(_name_slug "$client_name")"; success "Name shortened to fit: ${client_name}"
+  fi
 }
 
 # `client create` with what the stages above chose, then the credential handed over.
 _provision_mint() {
+  # Mint the client + derive the namespace. --credential-file writes the secret to
+  # a 0600 file (never printed); we source it, hand it to Helm, then delete it (the
+  # secret's durable home is the Helm/cluster secret — RFC §7.9).
+  local cred_file="${host_data_dir}/client-credential.env"
+  # Register the path so install_cleanup removes it on ANY exit (error/signal)
+  # between mint and the explicit removal below — the secret must never linger.
+  _PROVISION_CRED_FILE="$cred_file"
+  rm -f "$cred_file"
   _machine_labels "$_reuse_ns" "${_plan_action:-}"
   # --name is required; pass --location only when we have one (the CLI defaults it
   # otherwise). Build as an array so values with spaces survive intact.
   local -a _create_args=(client create --yes --name "$client_name" --credential-file "$cred_file")
   # The credential-rejected repair: the client runs here, so a plain
   # create adopts it and keeps the credential tracebloc refuses. Ask for a new one.
-  if [[ "${INSTALL_STATE_REASON:-}" == credential-rejected ]]; then
+  if [[ "${INSTALL_STATE_REASON:-}" == credential-rejected || "${_reissue:-0}" == 1 ]]; then
     # Capture, then match: piping into a grep that quits early sends the CLI a
     # SIGPIPE, which pipefail reads as "no --reissue" (the early-close lint).
     local _create_help; _create_help="$(tracebloc client create --help </dev/null 2>/dev/null)" || _create_help=""
     if [[ "$_create_help" == *--reissue* ]]; then
       _create_args+=(--reissue)
+      # No pod here holds the old credential when the release is gone: nothing to restart.
       # shellcheck disable=SC2034  # consumed cross-file by install-client-helm.sh
-      TRACEBLOC_CREDENTIAL_REISSUED=1
+      [[ "${_reissue:-0}" == 1 ]] || TRACEBLOC_CREDENTIAL_REISSUED=1
     else
       # Stop before the create: without --reissue it adopts the
       # running client and hands back the credential tracebloc refuses, and the run
@@ -876,7 +883,7 @@ _provision_mint() {
   # A reconnect (the CLI reissued the existing client's credential) is handed
   # over like a mint; remember it so the summary below doesn't say "Registered".
   _environment_name "$_create_out"
-  local _reconnected=0
+  local _reconnected="${_reissue:-0}"
   grep -q "Reconnecting this machine's existing client" "$_create_out" 2>/dev/null && _reconnected=1
   [[ -f "$cred_file" ]] || { tb_live_stop; _show_create_notices "$_create_out"; rm -f "$_create_out"; error_said "Couldn't register this machine" "client create did not write the credential file ($cred_file)."; }
 
@@ -1060,7 +1067,7 @@ _provision_take_credential() {
   fi
   tb_export_namespace
   # The registered identity is the minted slug (= namespace = the dashboard
-  # name), e.g. "lukas-01" — not the raw typed name (which may be de-duplicated).
+  # name), e.g. "my-lab-01" — not the raw typed name (which may be de-duplicated).
   # e2e reads this line (tb_machine_lines); the summary's Environment row says it to a person.
   [[ "$_reconnected" == 1 ]] || tb_machine_lines success "Registered as \"${namespace}\""
   log "Provisioned — credential handed to the install (not shown)."

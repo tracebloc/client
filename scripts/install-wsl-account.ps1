@@ -200,10 +200,11 @@ function Clear-RetiredToolPath {
 # The child's command: download the installer to a file, run it only when its sha256 is the
 # pinned $TRACEBLOC_CLI_INSTALL_SHA256 (install-wsl.ps1); an empty pin or other bytes exit 97 unrun (the installer's own exit cannot be told from it, so 97 is the pin's alone).
 # Windows PowerShell 5.1 does not read HTTPS_PROXY, so the child makes it its default proxy first: for this download and the
-# installer's own. The child reads the variable itself: a proxy's URL can hold a password, which must not be on its command line.
+# installer's own. The child reads the variable itself, by install-base.ps1's two functions: a proxy's URL can hold a password, which must not be on its command line.
 function Get-CliInstallCommand {
   $want = "$TRACEBLOC_CLI_INSTALL_SHA256".ToLower()
-  return "try { if (`$env:HTTPS_PROXY) { [Net.WebRequest]::DefaultWebProxy = [Net.WebProxy]::new([string]`$env:HTTPS_PROXY) }; " +
+  $proxy = foreach ($f in 'Get-HostProxyArgs', 'Get-HostWebProxy') { "function $f { $((Get-Command $f).Definition -replace '\s+', ' ') };" }
+  return "$proxy try { if (`$env:HTTPS_PROXY) { [Net.WebRequest]::DefaultWebProxy = Get-HostWebProxy }; " +
     "`$f = Join-Path ([IO.Path]::GetTempPath()) ('tracebloc-cli-install-' + [guid]::NewGuid().ToString('N') + '.ps1'); " +
     "Invoke-WebRequest -UseBasicParsing -Uri '$TRACEBLOC_CLI_INSTALL_URL' -OutFile `$f -ErrorAction Stop; " +
     "`$got = (Get-FileHash -Algorithm SHA256 -LiteralPath `$f -ErrorAction Stop).Hash.ToLower(); " +
@@ -325,8 +326,9 @@ function ConvertTo-SanitizedInput {
 }
 
 # What a name may hold, said under every name Get-ClientName can't use: the CLI makes a
-# namespace of it as ConvertTo-ClientNameSlug does.
-$ClientNameRule = 'Use letters, digits and hyphens, up to 63 characters; spaces and other signs become hyphens.'
+# namespace of it as ConvertTo-ClientNameSlug does, provision.sh's _NAME_MAX at most.
+$ClientNameMax = 53
+$ClientNameRule = "Use letters, digits and hyphens, up to $ClientNameMax characters; spaces and other signs become hyphens."
 
 # The name the client is registered under: TRACEBLOC_CLIENT_NAME, else asked for here.
 # Either one is sanitized first; an answer that was only residue counts as no answer.
@@ -367,7 +369,7 @@ function Get-ClientName {
 function Stop-ClientNameUnasked {
   param([string]$Why)
   if ($Why) {
-    Stop-Setup -What $Why -Next 'Set TRACEBLOC_CLIENT_NAME to a name with a letter in it, then run the installer again:' -Reason "$Why. Set TRACEBLOC_CLIENT_NAME to a name that has one, then run this installer again."
+    Stop-Setup -What "$Why." -Next 'Set TRACEBLOC_CLIENT_NAME to a name with a letter in it, then run the installer again:' -Reason "$Why. Set TRACEBLOC_CLIENT_NAME to a name that has one, then run this installer again."
   }
   Stop-Setup -What 'No name was set in TRACEBLOC_CLIENT_NAME' -Next "Run the installer in a PowerShell window, or set TRACEBLOC_CLIENT_NAME`nfor an unattended install." -Command '' -Reason "A name for this machine is needed to register it, and nobody at this console can be asked. Set TRACEBLOC_CLIENT_NAME, then run this installer again."
 }
@@ -377,7 +379,7 @@ function Get-HostComputerName { [Environment]::MachineName }
 
 # The name Enter gives at the name prompt: this computer's name as its namespace will
 # read, the CLI's slug.Slugify (NFKD to ASCII, lowercase, every run of other characters
-# one '-', none at either end, 63 at most); provision.sh's _client_name_default.
+# one '-', none at either end, $ClientNameMax at most); provision.sh's _client_name_default.
 function Get-DefaultClientName {
   $n = ConvertTo-ClientNameSlug "$(Get-HostComputerName)"
   if ($n -and -not (Test-NameHasLetter $n)) { $n = ConvertTo-ClientNameSlug "machine-$n" }
@@ -386,11 +388,11 @@ function Get-DefaultClientName {
 
 # The CLI's slug.Slugify of a name, as provision.sh's _name_slug.
 function ConvertTo-ClientNameSlug {
-  param([string]$Name)
+  param([string]$Name, [int]$Max = $ClientNameMax)
   $n = $Name.Normalize([Text.NormalizationForm]::FormKD)
   $n = -join @($n.ToCharArray() | Where-Object { [int]$_ -lt 128 })
   $n = ($n.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
-  if ($n.Length -gt 63) { $n = $n.Substring(0, 63).TrimEnd('-') }
+  if ($n.Length -gt $Max) { $n = $n.Substring(0, $Max).TrimEnd('-') }
   return $n
 }
 
@@ -831,7 +833,11 @@ function Get-HostClientCredential {
       if (-not $name) { $name = $plan.Namespace }
     }
     # A name a client is minted under meets Get-ClientName's refusals, TRACEBLOC_CLIENT_NAME too.
-    if (-not $name) { $name = Get-ClientName }
+    # One whose namespace is over $ClientNameMax is shortened to it, as provision.sh does: it could never install.
+    if (-not $name) {
+      $name = Get-ClientName; $short = ConvertTo-ClientNameSlug $name
+      if ((ConvertTo-ClientNameSlug $name -Max ([int]::MaxValue)) -cne $short) { $name = $short; Ok "Name shortened to fit: $name" }
+    }
     $labels = Get-MachineLabels -Action $plan.Action
 
     $create = @('client', 'create', '--yes', '--name', $name, '--credential-file', $file)
@@ -937,10 +943,9 @@ function Test-HostPresetCredential {
   $backend = Get-HostBackendUrl -CoreDir $CoreDir
   if (-not $backend) { return 'unverified' }
   $ProgressPreference = 'SilentlyContinue'
-  $proxyArgs = @{}
-  if ($env:HTTPS_PROXY) { $proxyArgs['Proxy'] = $env:HTTPS_PROXY }
   $code = 0
   try {
+    $proxyArgs = Get-HostProxyArgs
     $answer = Invoke-WebRequest -Uri "${backend}api-token-auth/" -Method Post -Body @{ username = $ClientId; password = $Password } -UseBasicParsing -TimeoutSec $HostCredentialCheckTimeoutSec -ErrorAction Stop @proxyArgs
     $code = [int]$answer.StatusCode
   } catch {

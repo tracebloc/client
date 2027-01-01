@@ -211,6 +211,13 @@ tracebloc. A release Secret you created by hand without the `TRACEBLOC_` keys is
 refused the same way: add `TRACEBLOC_CLIENT_ID` and `TRACEBLOC_CLIENT_PASSWORD`
 to it instead.
 
+With `hostPath.enabled`, deleting the claim does not delete the database: the
+files stay on the node, and MySQL either does not start over them or refuses the
+new passwords. Between the uninstall and the install, also delete the `client-pvc`
+and `client-logs-pvc` claims (the uninstall removes the volumes they are bound
+to) and empty `<hostPath.root>/<release>/mysql` on the node (`hostPath.root` is
+`/tracebloc` unless you set it).
+
 ## The auto-upgrade checks each chart's signature
 
 **What changed.** Before every upgrade, the hourly auto-upgrade checks the new
@@ -450,7 +457,7 @@ The installer reads the stage from the shell's `TRACEBLOC_ENV` only (see
   before this change. The chart reads them in that order.
 - **A values file you wrote yourself** keeps working with either key. Prefer
   `env.TRACEBLOC_ENV`: the chart stops reading `env.CLIENT_ENV` after
-  2026-12-31.
+  2027-06-30.
 
 ## Upgrading to 1.12.11 — the last older environment variable names are gone: `NODE_NAME`, `CHART_NAME`, `REPO_URL`
 
@@ -640,8 +647,10 @@ while the existing database still holds the old ones. Reinstall that environment
 delete it with `tracebloc delete` and run the installer again, or on a cluster you
 manage with Helm, `helm uninstall <release> -n <ns>` and `kubectl -n <ns> delete
 pvc mysql-pvc`, then install the chart again. Reinstalling deletes the
-environment's data; its datasets are ingested again. If you created the Secret by
-hand, add both `TRACEBLOC_` keys to it instead.
+environment's data; its datasets are ingested again. With `hostPath.enabled` there
+is one more step, see
+[A secure environment last updated before 1.9.180 is reinstalled](#a-secure-environment-last-updated-before-19180-is-reinstalled).
+If you created the Secret by hand, add both `TRACEBLOC_` keys to it instead.
 
 **Going back:** `helm rollback` restores the older revision's Secret as it was.
 `helm upgrade --version` to a chart from 1.9.180 on works too, because those
@@ -2140,7 +2149,7 @@ UTC in 1.3.0 / 1.3.1). The off-hour minute spreads load across the
 `tracebloc.github.io/client` GitHub Pages origin. Operators who want a
 different schedule can override `autoUpgrade.schedule`.
 
-> **Verified end-to-end on `tb-client-dev-templates` during the 1.3.1 release**:
+> **Verified end-to-end on a development cluster during the 1.3.1 release**:
 > a `tracebloc` release at 1.3.0 self-upgraded to 1.3.1 within a single
 > CronJob tick after publish, with no operator intervention.
 
@@ -2269,6 +2278,12 @@ openshift:
 
 ## Migration Steps
 
+**This is a reinstall, and the data does not come with it.** The per-platform
+charts are older than 1.9.180, and the chart does not take over a database they
+created. Datasets are ingested again afterwards; use cases and models stay on
+tracebloc. If you cannot ingest the datasets again, do not uninstall: leave the
+release running and contact support@tracebloc.io.
+
 ### 1. Export current values
 
 ```bash
@@ -2292,6 +2307,9 @@ helm get manifest <release-name> -n <namespace> > old-manifests.yaml
 diff old-manifests.yaml new-manifests.yaml
 ```
 
+A clean render does not mean the install will be accepted. The chart decides that
+from the Secrets and claims in the namespace, which `helm template` does not read.
+
 ### 4. Key differences to expect
 
 - **Resource names**: Secret name changes from `tracebloc-secrets` to `<release>-secrets`
@@ -2300,15 +2318,58 @@ diff old-manifests.yaml new-manifests.yaml
 
 ### 5. Apply the migration
 
+**First, check what the uninstall deletes.** Do this before anything else: the
+stored manifest goes away with the release.
+
 ```bash
-# Uninstall old release (PVCs are protected with helm.sh/resource-policy: keep)
+# Which claims does the stored manifest keep?
+helm get manifest <release-name> -n <namespace> | grep -B5 'resource-policy'
+
+# What happens to each volume when its claim is deleted?
+kubectl get pv $(kubectl get pvc -n <namespace> -o jsonpath='{.items[*].spec.volumeName}') \
+  -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name,RECLAIM:.spec.persistentVolumeReclaimPolicy
+```
+
+| The claim in the stored manifest | Reclaim policy | What `helm uninstall` does |
+|---|---|---|
+| has `helm.sh/resource-policy: keep` | any | keeps the claim and its volume |
+| has no `keep` | `Retain` | deletes the claim; the volume and its data stay, `Released` |
+| has no `keep` | `Delete` | **deletes the claim and its data** |
+
+Do not assume `keep` is there: not every release of the per-platform charts wrote
+it. Adding the annotation with `kubectl annotate` changes nothing, because Helm
+reads the stored manifest ([docs/MIGRATIONS.md](../docs/MIGRATIONS.md)).
+
+Even claims that are kept cannot be carried over. The uninstall deletes the
+release's Secret, and the chart then refuses the install while `mysql-pvc` is there:
+
+> already has MySQL data (PersistentVolumeClaim "mysql-pvc" …), but neither Secret
+> that holds its passwords exists …
+
+Putting the old Secret back does not get past it. The chart then refuses that Secret,
+because it "has no TRACEBLOC_CLIENT_ID and TRACEBLOC_CLIENT_PASSWORD keys".
+
+**Then reinstall.** Go on only when every dataset can be ingested again from a source
+outside this cluster, anything else you need is backed up, and no training is running.
+
+```bash
+# 1. Uninstall the old release
 helm uninstall <release-name> -n <namespace>
 
-# Install with new chart
+# 2. Delete the claims it kept. THIS GIVES UP THE OLD DATA: a volume whose
+#    reclaim policy is Delete goes with its claim. The chart refuses to install
+#    while mysql-pvc exists. Use your own names if your old values changed them.
+kubectl -n <namespace> delete pvc mysql-pvc client-pvc client-logs-pvc --ignore-not-found
+
+# 3. Install the new chart. new-values.yaml must set clientId and clientPassword.
 helm install <release-name> ./client -n <namespace> -f new-values.yaml
 ```
 
-> **Important:** PVCs have `helm.sh/resource-policy: keep` so they survive `helm uninstall`. Verify PVCs still exist before installing the new chart.
+On bare metal, `<hostPath.root>/<release-name>/mysql` on the node must be empty
+before step 3 (`hostPath.root` is `/tracebloc` unless you set it). Deleting a claim
+leaves the files on the node, and MySQL does not start over an old database.
+
+Then ingest the datasets again.
 
 ### 6. Clean up pre-Helm `resource-monitor` remnants
 

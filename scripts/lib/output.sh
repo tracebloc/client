@@ -260,6 +260,16 @@ _choose_log_file() {
   printf '%s' "$candidate"
 }
 
+# _summary_log_dir -- the folder this run's log is in (LOG_FILE), the home folder as ~;
+# nothing when the run keeps no log file.
+_summary_log_dir() {
+  local f="${LOG_FILE:-}" d
+  [[ "$f" == /* && -f "$f" ]] || return 0
+  d="${f%/*}"; d="${d:-/}"
+  if [[ -n "${HOME:-}" && ( "$d" == "$HOME" || "$d" == "$HOME"/* ) ]]; then d="~${d#"$HOME"}"; fi
+  printf '%s' "$d"
+}
+
 setup_log_file() {
   LOG_FILE="$(_choose_log_file)"
   # Fd 7 keeps the terminal for the live line's frames (_tb_tty); the log gets lines only.

@@ -49,6 +49,15 @@
     2. drop the pin (images.<image>.digest: ""){{ if include "tracebloc.imageRefreshEnabled" . }} and let image-refresh pin from the live registry{{ else }}: on prod the chart's own pin (images.prodDigests) then applies where its registry matches{{ end }}.{{ "\033[0m" }}
 {{- end }}
 
+{{- /* A stored proxy login that is not URL-encoded: an install is refused, an
+   upgrade only warns here (tracebloc.assertProxyLoginEncoded). */ -}}
+{{- $rawProxyLogin := include "tracebloc.rawProxyLogin" . }}
+{{- if $rawProxyLogin }}
+
+{{ "\033[1;33m" }}WARNING: {{ $rawProxyLogin }} must be URL-encoded:{{ "\033[0m" }} it holds a character that breaks the proxy address (one of @ / # ?, or : in the username), so pods may not reach the network through your proxy.
+  {{ "\033[0;90m" }}Write @ as %40, / as %2F, # as %23, ? as %3F and : as %3A, and a literal % as %25, then run helm upgrade with the new value. A new install with this value is refused.{{ "\033[0m" }}
+{{- end }}
+
 {{- /* Service DB accounts are always on. A stored explicit false is ignored
    rather than refused, so the upgrade migrates the edge; THIS is where the
    operator learns which stored value stopped applying

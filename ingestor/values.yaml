@@ -8,8 +8,8 @@
 #     --set image.digest=sha256:<the digest from a tracebloc/ingestor release>
 #
 # The chart submits the YAML to jobs-manager; jobs-manager owns the
-# resulting Job. `helm uninstall` removes the ConfigMap + hook but
-# leaves the Job and ingested data alone (see README.md).
+# resulting Job. `helm uninstall` leaves the Job and ingested data alone,
+# and the ConfigMap + hook Job too (see README.md, Uninstalling).
 
 # -- The ingest.yaml body. REQUIRED. Set via --set-file ingestConfig=path/to/ingest.yaml
 # or by overriding in a values file. Validated by jobs-manager against the
@@ -100,7 +100,8 @@ hookResources:
 
 # -- Idempotency key used by jobs-manager to dedupe submissions.
 # Defaults to `<release>-<unix-epoch>` so each install is a fresh run —
-# including reinstalls under the same release name. (A revision-derived
+# including reinstalls under the same release name. `helm upgrade` keeps
+# the installed key, so it never starts a second run. (A revision-derived
 # default would collide on `helm uninstall && helm install`, because
 # Helm resets revisions to 1 on the next install; jobs-manager would
 # then reject the second attempt with a 409 if anything dedupe-relevant

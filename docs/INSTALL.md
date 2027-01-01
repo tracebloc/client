@@ -18,10 +18,10 @@ This guide covers installing the **tracebloc** unified Helm chart (AKS, EKS, bar
 
 ## Prerequisites
 
-- **Kubernetes** cluster (>= 1.24)
+- A **Kubernetes** cluster, 1.32 or later: the chart refuses an older one
 - **kubectl** configured for the cluster
-- **Helm 3.x**
-- Required credentials (see [Required configuration](#required-configuration))
+- **Helm 3.14 or later**, Helm 4 included
+- Your Client ID, its password and a storage class (see [Required configuration](#required-configuration))
 - A CNI that enforces NetworkPolicy if you want the training-pod egress lockdown to actually block traffic — see [SECURITY.md § Per-platform caveats](SECURITY.md#5-per-platform-caveats)
 
 **Migrating from another chart?** Read [MIGRATIONS.md](MIGRATIONS.md) first. Skipping the pre-flight `resource-policy: keep` check can delete your PVCs during uninstall, even if you live-annotated them.
@@ -34,7 +34,7 @@ The standalone installer runs a **preflight** check that verifies this connectiv
 
 | Host | Why |
 |---|---|
-| `registry-1.docker.io` (Docker Hub) | k3s and busybox. Not the tracebloc-published images: the chart refuses Docker Hub for those from 1.9.218 (see below) |
+| `registry-1.docker.io`, `auth.docker.io` (Docker Hub and its sign-in service) | k3s, and the chart's helper images (busybox, alpine, curl and others). Not the tracebloc-published images: the chart refuses Docker Hub for those from 1.9.218 (see below) |
 | `ghcr.io` (+ `pkg-containers.githubusercontent.com`, where GHCR redirects layer downloads) | the tracebloc control-plane images (jobs-manager, pods-monitor, resource-monitor, the outbound gate), the training images jobs-manager spawns and `mysql-client` — all the default since the GHCR migration — + the ingestor image. On a Mac that trains on its GPU, also the GPU engine: about 460 MB to download, about 1.7 GB on disk |
 | `gdmf.apple.com` | on a Mac that trains on its GPU: Apple's public list of macOS releases, which the runner reads to check that the Mac runs the current update of its macOS. **Not probed by preflight:** the runner reads it once it runs |
 | `api.tracebloc.io` (`stg-api` for staging) | client credential check + the running client's platform connection |
@@ -44,10 +44,9 @@ The standalone installer runs a **preflight** check that verifies this connectiv
 
 On **Linux**, the installer sets up native k3s and fetches no Docker, k3d or kubectl; its download hosts are listed in [PREREQUISITES.md § Linux](PREREQUISITES.md#linux). On a **Mac**, it fetches no Docker, colima, Homebrew or k3d either; its hosts are listed in [PREREQUISITES.md § macOS](PREREQUISITES.md#macos).
 
-**Behind a corporate proxy?** Set `HTTPS_PROXY` (the one the downloads use) and `HTTP_PROXY` before running (the installer auto-augments `NO_PROXY` with the cluster-internal ranges). On a Mac, these settings reach the VM that runs k3s through a file only your user can read (`proxy.env`, in the node's folder). They never appear on a command line. Change the proxy and re-run the installer: the VM is rebuilt with the new setting, and its data is kept. On a **TLS-inspecting** (break-and-inspect) network, also point the installer at your corporate CA bundle with **`TRACEBLOC_CA_BUNDLE=/path/to/corporate-ca.pem`** (a PEM file). `CURL_CA_BUNDLE` is also honored, but it replaces the system's CAs for the installer's own downloads, so its file must hold the standard CAs as well as yours. On Linux the installer installs it in `/etc/rancher/k3s` and points k3s's `registries.yaml` at it. On a Mac it copies it beside the VM that runs k3s, mounts that folder into the VM read-only, and adds it to the VM's trust bundle on every start, keeping the image's own roots. So in-cluster image pulls don't fail `x509: certificate signed by unknown authority`. Without it, the install stops with a message naming the CA and the env var — never a generic "image couldn't be pulled." Ask your IT team for the bundle if unsure.
+**Behind a corporate proxy?** Set `HTTPS_PROXY` (the one the downloads use) and `HTTP_PROXY` before running (the installer auto-augments `NO_PROXY` with the cluster-internal ranges). On a Mac, these settings reach the VM that runs k3s through a file only your user can read (`proxy.env`, in the node's folder). They never appear on a command line. Change the proxy and re-run the installer: the VM is rebuilt with the new setting, and its data is kept. On a **TLS-inspecting** (break-and-inspect) network, also point the installer at your corporate CA bundle with **`TRACEBLOC_CA_BUNDLE=/path/to/corporate-ca.pem`** (a PEM file). `CURL_CA_BUNDLE` is also honored, but it replaces the system's CAs for the installer's own downloads, so its file must hold the standard CAs as well as yours. On Linux the installer installs it in `/etc/rancher/k3s` and points k3s's `registries.yaml` at it, for Docker Hub, `ghcr.io`, `nvcr.io` (the NVIDIA device plugin) and your registry mirror's host when `TRACEBLOC_IMAGE_REGISTRY` names one. On a Mac it copies it beside the VM that runs k3s, mounts that folder into the VM read-only, and adds it to the VM's trust bundle on every start, keeping the image's own roots. So in-cluster image pulls don't fail `x509: certificate signed by unknown authority`. Without it, the install stops with a message naming the CA and the env var — never a generic "image couldn't be pulled." Ask your IT team for the bundle if unsure.
 
-> **`TRACEBLOC_CA_BUNDLE` is not installer-only.** The standalone scripts under `scripts/` that reach the public internet — `chart-repo-health.sh`, `check-facts.sh`, `check-install-surface.sh`, `list-images.sh`, `resolve-training-digests.sh` and `verify-published-index.sh` — read the same variable and map it onto `CURL_CA_BUNDLE` for their own fetches, with no install involved. So the paragraph above covers you whether you are installing or just running one of those checks; if one of them fails with `x509: certificate signed by unknown authority`, this is the knob. **Only if unset:** an explicit `CURL_CA_BUNDLE` always wins, because these variables *replace* the trust store rather than adding to it — so if you set both, the `CURL_CA_BUNDLE` one is used and the `TRACEBLOC_CA_BUNDLE` one is inert. Those scripts say so by name when a fetch fails that way. The macOS test harness does the same for the bats and helm it downloads to build itself; the PyYAML it installs comes through pip, which reads `PIP_CERT`, not these.
-
+> **`TRACEBLOC_CA_BUNDLE` is not installer-only.** `scripts/list-images.sh`, which lists the images to mirror (below), reads it too and maps it onto `CURL_CA_BUNDLE` for its own fetches, with no install involved. **Only if unset:** an explicit `CURL_CA_BUNDLE` always wins, because these variables *replace* the trust store rather than adding to it. If you set both, the `CURL_CA_BUNDLE` one is used and the `TRACEBLOC_CA_BUNDLE` one is inert. When a fetch fails with `x509: certificate signed by unknown authority`, the script says which of the two it used.
 
 > **On Windows there is nothing to set.** The installer copies this computer's trusted root certificates into its WSL2 distro before its first download there ([PREREQUISITES.md § Windows](PREREQUISITES.md#windows)).
 
@@ -83,7 +82,7 @@ rather than printing a partial list. Its output is grouped:
 ```
 # --- rendered by the chart ---
 # --- spawned at run time: ingestor ---
-# --- spawned at run time: training images (tag :<CLIENT_ENV>) ---
+# --- spawned at run time: training images (tag :<TRACEBLOC_ENV>) ---
 ```
 
 The header line above those sections reports how many images each holds; treat
@@ -92,49 +91,58 @@ set grows, and a count in prose would be wrong the first time it does.
 
 Pass anything after `--` straight through to Helm, so the list reflects the
 values you are actually installing with. **The training-image tag is taken from
-your values' `CLIENT_ENV`**, not from a default — pass your values file and the
-tags follow it. `--env stg|prod` exists to enumerate a *different*
+your values' `env.TRACEBLOC_ENV`** (`prod` when they set none), so pass your
+values file and the tags follow it. An older values file may still use the
+former name, `env.CLIENT_ENV`, which is read only when `env.TRACEBLOC_ENV` is not
+set. `--env stg|prod` exists to enumerate a *different*
 environment than the values describe; if it disagrees with the rendered
-`CLIENT_ENV`, the script stops and says so rather than picking one, because a
+`TRACEBLOC_ENV`, the script stops and says so rather than picking one, because a
 mismatch mirrors the wrong training set.
 
-Copy each into your registry under the **same repository path and tag/digest** (e.g. `mirror.corp.example/tracebloc/jobs-manager:<tag>`, `mirror.corp.example/library/busybox:1.38`). That includes the two run-time sets the script lists separately — the **ingestor** (`ghcr.io/tracebloc/ingestor`, digest-pinned) and the **training images** (`tracebloc/client-<task>-<cpu|gpu>:<CLIENT_ENV>`, one per task x arch), both pulled by jobs-manager only once an experiment starts. Miss them and the install itself is clean; the first experiment is not. Where your values pin the training images on the mirror (`images.training.digestRegistry` set to the mirror's host), the chart section also lists the shared torch parent the GPU training images build from (`tracebloc/torch@sha256:…`); copy it by digest like the rest.
+Copy each into your registry under the **same repository path and tag/digest** (e.g. `mirror.corp.example/tracebloc/jobs-manager:<tag>`, `mirror.corp.example/library/busybox:1.38`). That includes the two run-time sets the script lists separately — the **ingestor** (`ghcr.io/tracebloc/ingestor`, digest-pinned) and the **training images** (`tracebloc/client-<task>-<cpu|gpu>:<TRACEBLOC_ENV>`, one per task x arch), both pulled by jobs-manager only once an experiment starts. Miss them and the install itself is clean; the first experiment is not. Where your values pin the training images on the mirror (`images.training.digestRegistry` set to the mirror's host), the chart section also lists the shared torch parent the GPU training images build from (`tracebloc/torch@sha256:…`); copy it by digest like the rest.
 
-Then point the install at the mirror. **With the standalone installer**, one environment variable does it:
+Then point the install at the mirror. **With the standalone installer**, one environment variable moves every image the **chart** pulls:
 
 ```bash
 # bash (Linux/macOS) — the installer writes global.imageRegistry into the
-# generated values.yaml, so every image resolves to the mirror.
+# generated values.yaml, so every image the chart pulls resolves to the mirror.
 export TRACEBLOC_IMAGE_REGISTRY=mirror.corp.example
 # If the mirror needs credentials, add these and it mints the pull secret too:
 export TRACEBLOC_REGISTRY_USERNAME=<user>
 export TRACEBLOC_REGISTRY_PASSWORD=<token>
 ```
 
-On Windows, `install.ps1` runs this same installer inside its WSL2 distro, and these three variables are not carried into the distro yet: set on Windows, they do not reach the install. Until they are, install against a mirror from a macOS or Linux machine.
+On Windows, set the same variables in PowerShell (`$env:TRACEBLOC_IMAGE_REGISTRY = 'mirror.corp.example'`) before you run `install.ps1`. It runs this same installer inside its WSL2 distro and hands them in, and no value appears on a command line.
 
 **With plain Helm** (no installer), set the same value directly:
 
 ```bash
-helm install my-tracebloc tracebloc/client -n tracebloc --create-namespace \
+helm install tracebloc tracebloc/client -n tracebloc --create-namespace \
   -f my-values.yaml \
   --set global.imageRegistry=mirror.corp.example
 ```
 
 ```yaml
-# ...or in my-values.yaml. If the mirror needs credentials, add the pull secret.
+# ...or in my-values.yaml. Leave dockerRegistry out if the mirror needs no credentials.
 global:
   imageRegistry: mirror.corp.example
 dockerRegistry:
-  create: true
+  create: true                          # without it, no pull secret is made
   server: https://mirror.corp.example   # must be a URL (scheme required)
   username: <user>
   password: <token>
+  email: <email>                        # required with create: true
 ```
 
-> `global.imageRegistry` is a **bare host** (no scheme); `dockerRegistry.server` is the pull-secret's auths key and must be a **URL**. The installer derives `https://<host>` for you.
+> `global.imageRegistry` is a **bare host** (no scheme); `dockerRegistry.server` is the pull-secret's auths key and must be a **URL**. The installer derives `https://<host>` for you. To keep the credentials out of your values, create the pull secret yourself and name it in `dockerRegistry.existingSecret` instead of `create: true`; [`client/values.yaml`](../client/values.yaml) lists the namespaces that need it.
 
-**2. A fully air-gapped site (no reachable mirror).** Stand up a registry the cluster *can* reach (an internal Harbor/Nexus/Artifactory, or a registry running inside the cluster), mirror the images into it as in option 1 — moving the tarballs across the air gap with `docker save` / `docker load` or `skopeo copy` — then install with `global.imageRegistry` pointed at that internal registry. The single knob is the whole air-gap story: there is no separate offline code path to configure.
+**What the mirror does not cover: k3s itself.** The mirror setting reaches the chart, not k3s, so with the standalone installer these images still come from the public registries:
+
+- **Linux: k3s's own system images** (`rancher/mirrored-*`: the pause image, CoreDNS and the rest), pulled from Docker Hub when the cluster is first created. `list-images.sh` does not list them. Where Docker Hub is blocked, load them before you install: take `k3s-airgap-images-<arch>.tar.zst` from the k3s release the installer uses and put it in `/var/lib/rancher/k3s/agent/images/`, as [k3s's air-gap guide](https://docs.k3s.io/installation/airgap) describes. The preflight check on Linux probes your mirror over HTTPS in place of Docker Hub and `ghcr.io`; when k3s is about to be installed and Docker Hub does not answer, it says so and goes on; without those images the cluster cannot start.
+- **macOS: the node image** (`rancher/k3s`, from Docker Hub) and **the node's kernel and init image** (from `ghcr.io`). The installer pulls them itself, so on a Mac the preflight check still needs both registries, beside your mirror.
+- **Windows: the WSL2 distro's image** (from `ghcr.io`), which Windows downloads itself, and, inside the distro, **k3s's own system images** from Docker Hub, as on Linux. A Windows machine needs to reach both, beside your mirror.
+
+**2. A fully air-gapped site (no reachable mirror).** Stand up a registry the cluster *can* reach (an internal Harbor/Nexus/Artifactory, or a registry running inside the cluster), mirror the images into it as in option 1 — moving the tarballs across the air gap with `docker save` / `docker load` or `skopeo copy` — then install with `global.imageRegistry` pointed at that internal registry. For the chart's images that single knob is the whole story; k3s's own images are loaded beforehand, as described in option 1.
 
 > **Honest limit:** a site that blocks the registries **and** offers no reachable mirror (not even an internal one) cannot be served — the software isn't reachable by definition. Everything short of that is handleable.
 
@@ -143,17 +151,20 @@ dockerRegistry:
 ## Naming: the release name equals the namespace
 
 **Use the same string for the Helm release and the namespace.** The bundled
-installer already does this — `scripts/lib/install-client-helm.sh` runs
+installer does this for a new install — `scripts/lib/install-client-helm.sh` runs
 `helm upgrade --install <name> … --namespace <name>`, the name taken from
 `TRACEBLOC_NAMESPACE` and defaulting to `tracebloc` — so a self-service install
-is consistent without anyone choosing. Match it when installing by hand.
+is consistent without anyone choosing. Match it when installing by hand. A client
+already installed under another release name keeps it: the installer upgrades that
+release in place. The commands on this page use `tracebloc` for both. If your release
+has another name (`helm list -A` shows it), use that name in them.
 
 ```bash
 # good — one name, used twice
-helm install tracebloc tracebloc/client --namespace tracebloc --create-namespace
+helm install tracebloc tracebloc/client --namespace tracebloc --create-namespace -f my-values.yaml
 
 # on a multi-tenant cluster, the tenant namespace is the release name
-helm install acme-prod tracebloc/client --namespace acme-prod --create-namespace
+helm install acme-prod tracebloc/client --namespace acme-prod --create-namespace -f my-values.yaml
 ```
 
 **Why it matters more than it looks.** Every resource the chart renders is
@@ -178,15 +189,15 @@ So, concretely:
 
 ## 1. Add the Helm repository (recommended for production)
 
-The chart repository is hosted at [tracebloc/client](https://github.com/tracebloc/client). After the chart is published (see [Publishing the chart](#publishing-the-chart)), add the repo and install from it so you get versioning and `helm upgrade` support.
+Released charts are served from `https://tracebloc.github.io/client`. Add the repository and install from it, so you get versioning and `helm upgrade` support.
 
 ```bash
-# Add the official Tracebloc chart repository
+# Add the official tracebloc chart repository
 helm repo add tracebloc https://tracebloc.github.io/client
 helm repo update
 
 # Install with a release name and namespace
-helm install my-tracebloc tracebloc/client \
+helm install tracebloc tracebloc/client \
   --namespace tracebloc \
   --create-namespace \
   -f my-values.yaml
@@ -196,11 +207,11 @@ helm install my-tracebloc tracebloc/client \
 
 ## 2. Install from a packaged chart (`.tgz`)
 
-Useful for air-gapped or controlled deployments when you have the chart artifact.
+Useful for air-gapped or controlled deployments when you have the chart artifact. Each [release](https://github.com/tracebloc/client/releases) carries its chart as `client-<version>.tgz`.
 
 ```bash
-# After downloading tracebloc-<version>.tgz from Releases or your artifact store
-helm install my-tracebloc ./tracebloc-2.0.0.tgz \
+# After downloading client-<version>.tgz from the releases page or your artifact store
+helm install tracebloc ./client-<version>.tgz \
   --namespace tracebloc \
   --create-namespace \
   -f my-values.yaml
@@ -213,7 +224,7 @@ helm install my-tracebloc ./tracebloc-2.0.0.tgz \
 When working from a clone of the repo:
 
 ```bash
-helm install my-tracebloc ./client \
+helm install tracebloc ./client \
   --namespace tracebloc \
   --create-namespace \
   -f my-values.yaml
@@ -223,32 +234,31 @@ helm install my-tracebloc ./client \
 
 ## Required configuration
 
-Production installs **must** override at least:
+An install needs these; the chart does not render without them:
 
 | Value | Description | Example |
 |-------|-------------|---------|
-| `clientId` | Tracebloc client ID | From Tracebloc console |
-| `clientPassword` | Client password | From Tracebloc console |
-| `dockerRegistry.server` | Registry URL | `https://index.docker.io/v1/` |
-| `dockerRegistry.username` | Registry username | Your Docker Hub or registry user |
-| `dockerRegistry.password` | Registry password or token | Token, not plain password in prod |
-| `dockerRegistry.email` | Registry email | Optional |
+| `clientId` | Your Client ID | From the tracebloc dashboard |
+| `clientPassword` | The password that goes with it | From the tracebloc dashboard |
+| `storageClass` | Where the chart's volumes come from: a storage class your cluster already has (`create: false` and its `name`), or one the chart makes (`create: true`, the default, and a `provisioner`) | See below |
 
 Use a values file and **never** commit secrets. Prefer sealed secrets or a secret manager in production.
 
-**Example minimal values file** (`my-values.yaml`):
+**Example minimal values file** (`my-values.yaml`), with a storage class the cluster already has:
 
 ```yaml
 clientId: "<your-client-id>"
 clientPassword: "<your-client-password>"
-dockerRegistry:
-  server: https://index.docker.io/v1/
-  username: "<registry-username>"
-  password: "<registry-token>"
-  email: "<optional-email>"
+storageClass:
+  create: false
+  name: "<your-storage-class>"   # one that `kubectl get storageclass` lists
 ```
 
-For platform-specific settings (AKS, EKS, bare-metal, OpenShift), see `client/ci/*-values.yaml` and [MIGRATION.md](../client/MIGRATION.md).
+To have the chart make the storage class, set `storageClass.create: true` and name its `provisioner`, with the parameters and mount options it needs. [MIGRATION.md § Key Value Mapping](../client/MIGRATION.md#key-value-mapping) has a complete block each for AKS, EKS, bare metal and OpenShift, with the other settings of that platform.
+
+The chart asks for `ReadWriteMany` volumes. If your storage class offers only `ReadWriteOnce`, set `pvcAccessMode: ReadWriteOnce`.
+
+The images are public, so an install needs no registry credentials. Set `dockerRegistry` only when you pull from a registry that asks for them: see [Blocked container registry](#blocked-container-registry-mirror--air-gapped).
 
 ---
 
@@ -257,13 +267,13 @@ For platform-specific settings (AKS, EKS, bare-metal, OpenShift), see `client/ci
 ```bash
 # Upgrade to a new chart version (repo install)
 helm repo update
-helm upgrade my-tracebloc tracebloc/client -n tracebloc -f my-values.yaml
+helm upgrade tracebloc tracebloc/client -n tracebloc -f my-values.yaml
 
 # Upgrade when using a tgz
-helm upgrade my-tracebloc ./tracebloc-2.0.1.tgz -n tracebloc -f my-values.yaml
+helm upgrade tracebloc ./client-<version>.tgz -n tracebloc -f my-values.yaml
 
 # Rollback one revision
-helm rollback my-tracebloc -n tracebloc
+helm rollback tracebloc -n tracebloc
 ```
 
 > **If an upgrade on a running fleet aborts** with `conflict … with "kubectl-patch" … resources.limits.cpu` (or any `conflict occurred while applying`), Helm 4's server-side apply is refusing to take a field a non-Helm manager owns. It is **not** a clean no-op — Helm stops at the first conflict and leaves whatever it already applied in place, so check what landed. Recover with `--server-side=true --force-conflicts` — and mind the post-rollback trap where `--force-conflicts` alone is rejected. Full explanation and the diagnostic in [MIGRATIONS.md § server-side apply conflict](MIGRATIONS.md#helm-upgrade-aborts-with-a-server-side-apply-conflict).
@@ -327,13 +337,20 @@ leaves the elevation standing while appearing to have reverted.
 > `ERROR: ROLLBACK FAILED` with the status the release was left in and the Job exits
 > **3**: the release is then `failed` rather than back on its old version, so check
 > `helm history <release> -n <namespace>` before anything else.
+>
+> **A `failed` release with no newer chart to go to** is not repaired by the CronJob. A
+> `helm upgrade` run by hand without `--atomic` that fails leaves the release `failed`
+> with the new chart version already recorded, so there is nothing left to upgrade to.
+> Every tick then exits 1 and logs the recovery: `helm rollback` to the last revision
+> `helm history` shows as `deployed`, or the upgrade that failed, run again with the
+> same values and `--atomic`.
 
 ---
 
 ## Uninstall
 
 ```bash
-helm uninstall my-tracebloc -n tracebloc
+helm uninstall tracebloc -n tracebloc
 ```
 
 PVCs are annotated with `helm.sh/resource-policy: keep` and are **not** deleted by `helm uninstall`. Remove them manually if needed.
@@ -344,10 +361,10 @@ PVCs are annotated with `helm.sh/resource-policy: keep` and are **not** deleted 
 
 ```bash
 # Check release status
-helm status my-tracebloc -n tracebloc
+helm status tracebloc -n tracebloc
 
 # List pods
-kubectl get pods -n tracebloc -l app.kubernetes.io/instance=my-tracebloc
+kubectl get pods -n tracebloc -l app.kubernetes.io/instance=tracebloc
 kubectl get pods -n tracebloc -l app=manager
 kubectl get pods -n tracebloc -l app=mysql-client
 ```
@@ -416,47 +433,15 @@ kubectl label namespace tracebloc \
 
 ---
 
-## Publishing the chart (maintainers)
-
-The chart repository used for installation is **[tracebloc/client](https://github.com/tracebloc/client)**. Charts are served from that repo’s GitHub Pages at `https://tracebloc.github.io/client`.
-
-To make the chart available via `helm repo add tracebloc https://tracebloc.github.io/client`:
-
-1. **In the tracebloc/client repo:**
-   Enable **GitHub Pages** → **Settings** → **Pages** → **Source**: branch `gh-pages` (root).
-
-2. **Create a release or push a tag**  
-   - **Option A:** Create a **GitHub Release** (e.g. `v2.0.0`).  
-   - **Option B:** Push a tag: `git tag tracebloc-v2.0.0 && git push origin tracebloc-v2.0.0`  
-   The [Release Helm Chart](../.github/workflows/release-helm-chart.yaml) workflow runs on tags `v*` and `tracebloc-v*` and on release `published`.
-
-3. **Workflow actions**  
-   - Lints the chart  
-   - Packages `tracebloc`  
-   - Updates `index.yaml` on `gh-pages` (merge with existing)  
-   - Pushes the new `.tgz` and index to `gh-pages`  
-   - On tag push: uploads the `.tgz` to the GitHub Release
-
-4. **First time only:** ensure the `gh-pages` branch exists. The workflow creates it if missing.
-
-After that, users can run:
-
-```bash
-helm repo add tracebloc https://tracebloc.github.io/client
-helm install my-tracebloc tracebloc/client -n tracebloc -f my-values.yaml
-```
-
----
-
 ## Pre-install checklist (production)
 
-- [ ] Values file prepared with real `clientId`, `clientPassword`, and `dockerRegistry` (no placeholders).
+- [ ] Values file prepared with your real `clientId`, `clientPassword` and `storageClass` (no placeholders).
 - [ ] Secrets injected via a secure mechanism (e.g. CI secrets, sealed secrets), not committed.
-- [ ] Platform-specific options set (e.g. `storageClass`, `hostPath` for bare-metal, OpenShift `openshift.scc`).
+- [ ] Platform-specific options set (e.g. `hostPath` for bare-metal, OpenShift `openshift.scc`).
 - [ ] Namespace created or `--create-namespace` used.
 - [ ] Resource requests/limits and storage sizes reviewed in `values.yaml` (e.g. `pvc.mysql`, `pvc.logs`, `pvc.data`).
 - [ ] **MySQL storage is on a LOCAL disk.** The one-line installer's `TRACEBLOC_HOST_DATA_DIR` (and the chart's mysql/logs hostPath) must be local — MySQL/InnoDB corrupts on NFS/CIFS, and the installer preflight fails fast if it is on a network filesystem (including FUSE mounts it can name — sshfs, s3fs, rclone; where the mount table reports only a generic `fuse`/`fuseblk`/`macfuse`, preflight warns instead, since it cannot tell a network mount from a local one). To keep large datasets on a network mount, point the installer's `TRACEBLOC_HOST_DATASET_DIR` at that mount: only the dataset volume moves there; MySQL + logs stay local. The cockpit's Storage meter measures that mount alongside the local disk, so no extra configuration is needed to see the dataset volume filling.
-- [ ] Lint and template checked: `helm lint ./client -f my-values.yaml` and `helm template my-tracebloc ./client -f my-values.yaml --kube-version <your cluster's version>`. `helm template` has no cluster to ask, so without `--kube-version` it renders at Helm's built-in default Kubernetes version. Up to Helm 3.16 that default is below the chart's 1.32 floor, and the render is refused.
+- [ ] Lint and template checked: `helm lint ./client -f my-values.yaml` and `helm template tracebloc ./client -f my-values.yaml --kube-version <your cluster's version>`. `helm template` has no cluster to ask, so without `--kube-version` it renders at Helm's built-in default Kubernetes version. Up to Helm 3.16 that default is below the chart's 1.32 floor, and the render is refused.
 
 ---
 

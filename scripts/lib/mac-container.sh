@@ -270,6 +270,9 @@ _mac_ct_keep_cluster() {
 #     `container run -v` splits on) or a line break, or lies in a system tree the node's
 #     own files are in (_tb_system_path). One it can mount is served (_mac_ct_node_mounts).
 #   - the pinned k3s version (_native_k3s_check_version).
+#   - a cluster name the node's container cannot take (_mac_ct_node_name), the API's port
+#     held by anything but its running node (_mac_ct_refuse_api_port, mac-runtime.sh), and
+#     no GUI session for the login item (_mac_ct_refuse_no_gui, mac-login-items.sh).
 _mac_ct_refuse_host() {
   [[ "${OS:-}" == "Darwin" ]] \
     || error "The macOS node runs on a Mac only, and this machine runs ${OS:-an unknown OS}."
@@ -280,6 +283,10 @@ _mac_ct_refuse_host() {
   local dirs
   dirs="$(_mac_ct_hostpath_dirs)" || error "$dirs"
   _native_k3s_check_version
+  local name
+  name="$(_mac_ct_node_name)" || error "$name"
+  _mac_ct_refuse_api_port "$name"
+  _mac_ct_refuse_no_gui
 }
 
 # _mac_ct_job_data_dir -- the macOS node's job-data folder, or nothing
@@ -550,7 +557,7 @@ _mac_ct_node_config() {
 # _mac_ct_node_size -- "<cpus> <memory>" for the node.
 #   Memory: the installer's one macOS VM rule, preflight.sh's _macos_vm_mem_gb, on the
 #           Mac's RAM as preflight reads it (_pf_host_mem_gb). Asked, never restated:
-#           preflight grades the Mac against the same size. Lukas decided this on 2026-10-11,
+#           preflight grades the Mac against the same size. Decided on 2026-10-11,
 # departing from the earlier proposal, a quarter of
 #           the RAM between 4 and 16 GB.
 #   CPUs:   the Mac's cores less the VM's own (TB_MAC_CT_VM_OWN_CPUS), at least 1, so
@@ -1033,6 +1040,16 @@ _mac_ct_node_settle() {
   _mac_ct_local_api "${running:+$have}"
 }
 
+# _mac_ct_node_pull CT IMAGE -- pull the node image, or stop the run naming the registry.
+# Every path that will run a new container calls it before it stops or deletes the old
+# one: with the registry unreachable, the node that is there stays.
+# Reusing or starting a node never calls it.
+_mac_ct_node_pull() {
+  log "Apple container: pulling the k3s node image ${2}..."
+  _bounded 900 "$1" image pull --platform linux/arm64 --progress none "$2" </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 \
+    || error "Couldn't pull the k3s node image ${2}. Check that this machine can reach registry-1.docker.io, then re-run."
+}
+
 # _mac_ct_ensure_node -- the node on the running system (part 2), Ready, its packet
 # filter read back (_mac_ct_node_walled), recorded, and its kubeconfig copied to
 # _mac_ct_node_dir/k3s.yaml. Reuses a running node created with this argv, starts a
@@ -1073,6 +1090,7 @@ _tb_untraced__mac_ct_ensure_node() {
   if [[ "$state" == container ]]; then
     if [[ "$have" != "$want" || -n "$pchanged" ]]; then
       log "Apple container: the node's settings changed since it was created, so it is recreated on its volume ${name}; its data is kept."
+      _mac_ct_node_pull "$ct" "$image"
       # A stop that fails is not the end: a node that is already stopped may refuse it,
       # and the delete below is what says whether the node is gone.
       _bounded 120 "$ct" stop "$name" </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 || true
@@ -1083,6 +1101,7 @@ _tb_untraced__mac_ct_ensure_node() {
       [[ -n "$running" ]] || start=start
     fi
   else
+    _mac_ct_node_pull "$ct" "$image"
     start=run
   fi
   # A run without a proxy keeps no proxy file: this node's argv names none (one made
@@ -1093,6 +1112,7 @@ _tb_untraced__mac_ct_ensure_node() {
   if [[ "$start" == start ]]; then
     rc=0; _bounded 120 "$ct" start "$name" </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 || rc=$?
     if [[ "$rc" -ne 0 && -n "$TRACEBLOC_MAC_CT_LOCAL_API" ]]; then
+      _mac_ct_node_pull "$ct" "$image"
       _mac_ct_node_drop_local_api "$ct" "$name" start "$rc"
       _mac_ct_node_argv "$name" "$image" "$cfg" "$kubelet" "$size" "$TB_MAC_CT_NODE_TOKEN" "${dir}/ca" "$casum"
       want="$(printf '%s\n' "${TB_MAC_CT_NODE_ARGV[@]}")"  # set-u-safe: _mac_ct_node_argv seeds it with the run verb
@@ -1104,11 +1124,6 @@ _tb_untraced__mac_ct_ensure_node() {
   fi
   case "$start" in
     run)
-      # The image is needed only to create a node: reusing or starting one works with the
-      # registry unreachable.
-      log "Apple container: pulling the k3s node image ${image}..."
-      _bounded 900 "$ct" image pull --platform linux/arm64 --progress none "$image" </dev/null >>"${LOG_FILE:-/dev/null}" 2>&1 \
-        || error "Couldn't pull the k3s node image ${image}. Check that this machine can reach registry-1.docker.io, then re-run."
       # run-args goes first, before the volume and the container: whatever a run cut off
       # half-way leaves, a re-run must recognise as this installer's.
       # 0600: the argv carries the join token, and the proxy's file can carry a password.
@@ -1369,10 +1384,13 @@ _mac_ct_local_network_gate() {
   tb_live_stop
   case "$rc" in
     35|56)
-      # A refusal: nothing changes until the user allows it, so no "try again" footer.
+      # A refusal: nothing changes until the user allows it, so the end block names the
+      # setting, never a bare "try again".
       # shellcheck disable=SC2034  # consumed cross-file by install_cleanup (errors.sh)
       TB_EXIT_REFUSED=1
-      error "This Mac blocks the cluster's API: Local Network access is not allowed for \"${TB_MAC_CT_LAN_DIALOG}\" (Apple's ${TB_MAC_CT_LAN_HELPER}), the part of Apple's container runtime that makes the API reachable from this Mac. Allow it in ${TB_MAC_CT_LAN_SETTINGS}, then re-run this installer. Your secure environment keeps its data." ;;
+      tb_fail_next "Your secure environment keeps its data. Allow \"${TB_MAC_CT_LAN_DIALOG}\" in\n${TB_MAC_CT_LAN_SETTINGS}, then run the installer again:"
+      error_said "This Mac blocks the cluster's API: Local Network access is not allowed for \"${TB_MAC_CT_LAN_DIALOG}\" (Apple's ${TB_MAC_CT_LAN_HELPER})" \
+        "This Mac blocks the cluster's API: Local Network access is not allowed for \"${TB_MAC_CT_LAN_DIALOG}\" (Apple's ${TB_MAC_CT_LAN_HELPER}), the part of Apple's container runtime that makes the API reachable from this Mac. Allow it in ${TB_MAC_CT_LAN_SETTINGS}, then re-run this installer. Your secure environment keeps its data." ;;
     *)
       error "The node is Ready, but its API on 127.0.0.1:6443 did not answer from this Mac within ${TB_MAC_CT_LAN_WAIT_S}s (the last try exited ${rc}${body:+ and said: ${body}}). It's safe to re-run this installer." ;;
   esac

@@ -9,12 +9,14 @@
 #  substrate stamps, and held to it by install-contract.bats:
 #    TB_INSTALL_RECORD_VERSION      properties.schema_version.const
 #    TB_ARTEFACT_KINDS              $defs.artefact.properties.kind.enum, space-separated
+#    TB_ARTEFACT_FILE_PATH          x-tracebloc-artefact-paths.rules.file
 #    TB_ARTEFACT_FLAGS              $defs.artefact's boolean properties, space-separated
 #    TB_RECORD_USER_PATH            x-tracebloc-record.user-path (a leading ~ is $HOME)
 #    TB_RECORD_ROOT_PATH            x-tracebloc-record.root-path (<user> is the login name)
 #    TB_RECORD_LAST_IN_USE          x-tracebloc-last-in-use.kinds, space-separated
 TB_INSTALL_RECORD_VERSION=1
 TB_ARTEFACT_KINDS="k3d-cluster binary launch-agent launch-daemon helm-release k3s-install file firewall-rule wsl-distro logon-task kube-context group apple-container container-node job-data engine-bundles"
+TB_ARTEFACT_FILE_PATH='^/etc/((tracebloc|rancher)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+|cdi/nvidia\.yaml|systemd/system/k3s\.service\.d/tracebloc-apparmor-runc\.conf|apt/apt\.conf\.d/99tracebloc-apparmor-runc)$'
 TB_ARTEFACT_FLAGS="created_by_prepare_host"
 # shellcheck disable=SC2088  # a template: tb_record_path substitutes the ~, never the shell
 TB_RECORD_USER_PATH="~/.tracebloc/install-record.json"
@@ -69,7 +71,8 @@ _tb_record_user() {
 
 # tb_record_for_user USER HOME -- prepared mode: from here this process's record is
 # USER's. It is built in a private scratch directory, seeded with USER's own record
-# when they have one, so an artefact an earlier install recorded is kept. Every write
+# when they have one, so an artefact an earlier install recorded is kept, less what no
+# install of theirs creates (_tb_record_filter_seed). Every write
 # then copies it to USER's own record path under HOME, written as USER
 # (_tb_record_user_copy), and to the root copy keyed on USER. Fails when the scratch
 # directory cannot be made.
@@ -81,7 +84,65 @@ tb_record_for_user() {
   TB_RECORD_FOR_USER="$u"; TB_RECORD_FOR_HOME="$h"; TRACEBLOC_RECORD_HOME="$scratch"
   _tb_record_as_user "$u" cat "${h}${TB_RECORD_USER_PATH#\~}" > "$(tb_record_path)" 2>/dev/null \
     || rm -f "$(tb_record_path)"
-  return 0
+  _tb_record_filter_seed "$u" "$h"
+}
+
+# _tb_record_filter_seed USER HOME -- take out of the seed every artefact the installer
+# cannot have recorded on this host (_tb_record_seed_ok), naming each. USER can edit
+# their record, and the root copy made from this one is what an uninstall runs root's
+# commands on. A seed whose artefacts cannot be read stays: tb_record_write refuses it.
+_tb_record_filter_seed() {
+  local rec text arts line kept="" dropped=""
+  rec="$(tb_record_path)"
+  [[ -f "$rec" ]] || return 0
+  text="$(cat "$rec")" || return 1
+  arts="$(printf '%s\n' "$text" | _tb_record_artefacts)" || return 0
+  [[ -n "$arts" ]] || return 0
+  while IFS= read -r line; do
+    if _tb_record_seed_ok "$1" "$2" "$line"; then kept="${kept:+${kept}$'\n'}${line}"; continue; fi
+    dropped=1
+    line="${line%, \"created_at\":*}"
+    warn "Left out of ${1}'s install record, because this installer does not create it: ${line//[![:print:]]/?}}"
+  done <<<"$arts"
+  [[ -n "$dropped" ]] || return 0
+  _tb_record_put "$rec" "$(_tb_record_render "$(_tb_record_field substrate "" "$text")" "$text" "$kept" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(_tb_record_field root_copy "" "$text")" "$(_tb_record_prior prepared_for "$text")" \
+    "$(_tb_record_prior k3s_data_fs "$text")" "$(_tb_record_prior "$TB_RECORD_PREPARED_GPU_KEY" "$text")" "$(_tb_record_prior k3d_cleared "$text")")"
+}
+
+# _tb_record_seed_ok USER HOME LINE -- LINE, an artefact in the writer's form, is one a
+# Linux install of USER's can have recorded: a kind it writes, under the name and path
+# its writer gives it. The writers' own constants and the schema's rule decide, and
+# artefact-contract.bats runs every writer through here. The installer writes no
+# backslash escape in any of these values, so a line with one is refused.
+_tb_record_seed_ok() {
+  local kind id path tool
+  local re='^\{"kind": "([^"\]+)", "id": "([^"\]+)", "path": (null|"([^"\]+)"), ("[a-z_]+": (true|false), )*"created_at": "[^"\]*"\}$'
+  [[ "$3" =~ $re ]] || return 1
+  kind="${BASH_REMATCH[1]}"; id="${BASH_REMATCH[2]}"; path="${BASH_REMATCH[4]}"
+  case "$kind" in
+    helm-release) [[ -z "$path" ]] ;;
+    group) [[ -z "$path" && "$id" == "$TB_K3S_PREPARED_GROUP" ]] ;;
+    k3s-install) [[ "$path" == "$TB_K3S_UNINSTALL_PATH" ]] ;;
+    file) [[ "$path" =~ $TB_ARTEFACT_FILE_PATH ]] ;;
+    firewall-rule)
+      for tool in nft iptables; do
+        [[ "${id}"$'\t'"${path}" != "$(_native_k3s_fw_artefact "$tool")" ]] || return 0
+      done
+      return 1 ;;
+    kube-context) _tb_record_users_own "$1" "$2" "$path" ;;
+    binary)
+      case "$id" in helm|kubectl|tracebloc) ;; *) return 1 ;; esac
+      [[ "$path" == "/usr/local/bin/${id}" ]] || { [[ "$path" == */"$id" ]] && _tb_record_users_own "$1" "$2" "$path"; } ;;
+    *) return 1 ;;
+  esac
+}
+
+# _tb_record_users_own USER HOME PATH -- PATH is under HOME, or a file USER owns
+# elsewhere (a KUBECONFIG outside their home), asked as USER.
+_tb_record_users_own() {
+  case "$3" in *//*|*/./*|*/../*|*/.|*/..|*/) return 1 ;; /*) ;; *) return 1 ;; esac
+  [[ "$3" == "${2%/}"/* ]] || _tb_record_as_user "$1" test -O "$3" 2>/dev/null
 }
 
 # _tb_record_as_user USER CMD... -- CMD as USER, never prompting: tb_root_as, which
@@ -230,6 +291,15 @@ _tb_record_artefacts() {
       if (p != nt) exit 1
       for (i = 1; i <= no; i++) print out[i]
     }'
+}
+
+# tb_record_has KIND ID PATH -- this run's record lists that artefact. Fails when there
+# is no record, or its artefacts cannot be read.
+tb_record_has() {
+  local arts key
+  arts="$(_tb_record_artefacts 2>/dev/null < "$(tb_record_path)")" 2>/dev/null || return 1
+  key="{\"kind\": $(_tb_json "$1"), \"id\": $(_tb_json "$2"), \"path\": $(_tb_json "$3"), "
+  [[ $'\n'"$arts" == *$'\n'"$key"* ]]
 }
 
 tb_record_write() {

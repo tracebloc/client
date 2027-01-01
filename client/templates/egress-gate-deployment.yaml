@@ -31,6 +31,10 @@ spec:
     metadata:
       labels:
         app: egress-gate
+      {{- with include "tracebloc.proxyLoginAnnotation" . }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "tracebloc.egressGateName" . }}
       # The token is projected into `gate` alone (the gate-token volume), so

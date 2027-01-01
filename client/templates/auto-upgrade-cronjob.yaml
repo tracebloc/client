@@ -110,8 +110,8 @@ data:
     #      tick (recovery and upgrade never share a tick)
     #   1  any other failure: the repo fetch, version resolution, a `helm upgrade`
     #      that failed and was rolled back (timeout or not), a wedge recovery that
-    #      was refused (no deployed revision) or whose rollback failed, and set -e
-    #      aborts
+    #      was refused (no deployed revision) or whose rollback failed, a release
+    #      left `failed` with no newer chart to upgrade it to, and set -e aborts
     #   3  a `helm upgrade` failed AND the release is not `deployed` afterwards:
     #      helm's own --atomic rollback failed, or the release reads failed /
     #      pending-* after it. Distinct from 1 because the edge is now left
@@ -577,6 +577,24 @@ data:
       }'
     }
 
+    # Called where the tick has no newer chart to install. Helm records the new chart
+    # version on a `failed` revision too, so a manual upgrade that failed without
+    # --atomic reads as already upgraded, and no later tick would repair it or say
+    # so. End the tick red with the recovery. Re-running the upgrade from here is
+    # not an option: it would be unattended, over a state nobody has looked at.
+    refuse_left_failed() {
+      [ "$STATUS" = failed ] || return 0
+      UPGRADE_TO=""  # this tick upgrades to nothing, so the event names no target
+      _lf_rev="$(last_deployed_revision "$(helm history "$TRACEBLOC_RELEASE_NAME" -n "$TRACEBLOC_RELEASE_NAMESPACE" -o json 2>/dev/null || true)")"
+      log "ERROR: release '$TRACEBLOC_RELEASE_NAME' is 'failed' on chart $CURRENT and there is no newer chart"
+      log "to upgrade it to (latest=$LATEST), so auto-upgrade cannot repair it. Recover by hand:"
+      log "roll back to the last revision the history shows as 'deployed':"
+      log "  helm history $TRACEBLOC_RELEASE_NAME -n $TRACEBLOC_RELEASE_NAMESPACE"
+      log "  helm rollback $TRACEBLOC_RELEASE_NAME ${_lf_rev:-<revision>} -n $TRACEBLOC_RELEASE_NAMESPACE --wait"
+      log "or re-run the upgrade that failed, with the same values and --atomic."
+      exit 1
+    }
+
     STATUS="$(helm status "$TRACEBLOC_RELEASE_NAME" -n "$TRACEBLOC_RELEASE_NAMESPACE" 2>/dev/null \
       | awk '/^STATUS:/ {print $2; exit}')"
     case "$STATUS" in
@@ -710,8 +728,9 @@ data:
         # a release left `failed` by an earlier upgrade, e.g. a tick whose
         # rollback failed (exit 3). Not a wedge -- helm upgrades over `failed`
         # -- so the tick proceeds, but it says so, so the state is never
-        # readable only from `helm status`.
-        log "WARNING: release '$TRACEBLOC_RELEASE_NAME' is 'failed' before this tick (an earlier upgrade or its rollback failed; see helm history $TRACEBLOC_RELEASE_NAME -n $TRACEBLOC_RELEASE_NAMESPACE); attempting the upgrade over it"
+        # readable only from `helm status`. With no newer chart there is no
+        # upgrade to repair it: refuse_left_failed ends that tick.
+        log "WARNING: release '$TRACEBLOC_RELEASE_NAME' is 'failed' before this tick (an earlier upgrade or its rollback failed; see helm history $TRACEBLOC_RELEASE_NAME -n $TRACEBLOC_RELEASE_NAMESPACE); a newer chart, if there is one, is upgraded over it"
         ;;
       uninstalling)
         # A killed `helm uninstall` leaves this state. We can't clear it here — the
@@ -747,6 +766,7 @@ data:
     UPGRADE_TO="$LATEST"
 
     if [ "$LATEST" = "$CURRENT" ]; then
+      refuse_left_failed
       log "already at latest; nothing to upgrade"
       exit 0
     fi
@@ -754,6 +774,7 @@ data:
     # Semver-aware compare via `sort -V` so 1.10.0 > 1.9.0.
     NEWER="$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)"
     if [ "$NEWER" != "$LATEST" ]; then
+      refuse_left_failed
       log "deployed version is ahead of repo (current=$CURRENT > latest=$LATEST); skipping the upgrade"
       exit 0
     fi

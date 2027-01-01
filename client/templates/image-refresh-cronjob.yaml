@@ -1294,7 +1294,12 @@ spec:
   startingDeadlineSeconds: {{ .Values.imageRefresh.startingDeadlineSeconds }}
   jobTemplate:
     spec:
-      backoffLimit: 2
+      # ONE attempt per tick; the next tick is the retry. The script raises
+      # `refresh-attempt` once per POD, so a retry inside the tick would spend the
+      # flap limit (maxRefreshAttempts) in one bad tick instead of three. And a retry
+      # that finds jobs-manager still unsettled takes the skip, exits 0 and turns a
+      # failed rollout into a Complete Job.
+      backoffLimit: 0
       # MUST exceed (number of reconciled workloads) x imageRefresh.rolloutTimeout.
       # A legitimate tick does `set image` and then waits on `rollout status` for up
       # to rolloutTimeout — and since the digest-pin change it may do so for up to THREE workloads IN
@@ -1339,8 +1344,8 @@ spec:
           # rolled past it. `lastSuccessfulTime` was the only surviving
           # evidence that anything was wrong.
           #
-          # Under `Never` each attempt is its own Pod (backoffLimit+1 at most),
-          # and they persist with the Job — so the next failure is readable.
+          # Under `Never` each attempt is its own Pod (backoffLimit+1 at most, so one),
+          # and it persists with the Job — so the next failure is readable.
           # That is the whole point: a scheduled job whose failures leave no
           # evidence is unobservable by construction.
           restartPolicy: Never

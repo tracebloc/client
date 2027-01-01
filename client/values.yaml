@@ -26,6 +26,9 @@ env: {
   # Optional proxy settings
   # HTTP_PROXY_HOST: ""
   # HTTP_PROXY_PORT: ""
+  # The username and password go into the proxy URL as written, so both must be
+  # URL-encoded: p@ss/w#1 is p%40ss%2Fw%231. A new install with a raw @ / # ? (or a
+  # : in the username) is refused; an upgrade warns.
   # HTTP_PROXY_USERNAME: ""
   # HTTP_PROXY_PASSWORD: ""
   # Optional: explicit resource requests/limits for spawned training jobs.
@@ -533,7 +536,7 @@ clusterScope: true
 # This was the scalar `resourceMonitor: <bool>` and is now
 # `resourceMonitor.enabled: <bool>`. The chart still honours the legacy scalar
 # (and `--set resourceMonitor=true|false`) through the alias window
-# (remove_by: 2026-12-31) — see tracebloc.resourceMonitorEnabled in _helpers.tpl.
+# (remove_by: 2027-06-30) — see tracebloc.resourceMonitorEnabled in _helpers.tpl.
 resourceMonitor:
   enabled: true
   # -- Host path whose free/total space becomes the cockpit's Storage meter.
@@ -2307,10 +2310,12 @@ podTokenTtlSeconds: 604800
 # cluster-scoped kinds the chart templates (Namespace / PersistentVolume /
 # StorageClass / PriorityClass / ClusterRole / ClusterRoleBinding / OpenShift
 # SecurityContextConstraints). So a compromise of this Pod or the chart repo at
-# repoUrl no longer yields a standing cluster-admin: cross-namespace secret
-# reads, pod exec, and node access are gone; widening the grant requires an
-# active, auditable use of the `escalate`/`bind` verbs the ClusterRole needs to
-# manage the chart's own RBAC. See the comment in
+# repoUrl no longer yields a STANDING cluster-admin: cross-namespace secret
+# reads, pod exec, and node access are not granted as rendered. The account can
+# still gain cluster-admin: the `escalate`/`bind` verbs it needs to manage the
+# chart's own RBAC let it widen the chart's own ClusterRoles, its own included.
+# That is an active, auditable step, not a barrier, so trust this CronJob as you
+# would a cluster admin. See the comment in
 # templates/auto-upgrade-rbac.yaml for the full rationale and the one residual
 # (adding a NEW cluster-scoped kind means extending that ClusterRole in the same
 # release). Mitigations that still apply:
@@ -2625,7 +2630,7 @@ autoUpgrade:
 # get/patch are resourceNames-scoped to that one DaemonSet, while
 # list/watch (which RBAC cannot scope by name, and `rollout status`
 # requires) are namespace-wide and read-only. Still far narrower than
-# autoUpgrade, which holds cluster-admin.
+# autoUpgrade, which can gain cluster-admin.
 #
 # The script reaches out only to the public token + manifest endpoints of
 # the registry the tracebloc images are pulled from (docker.io or ghcr.io);

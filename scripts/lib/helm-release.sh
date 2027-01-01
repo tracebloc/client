@@ -275,7 +275,7 @@ _recover_pending_helm_release() {
   local _sec=("$_rel" "$_ns" "$_mode" "${LOG_FILE:-/dev/null}" "$_jobs_unread")
   _rc=0
   if [[ "${#_TB_HELM_LOCK[@]}" -gt 0 ]]; then
-    _script="$(declare -f has _bounded _tb_bounded_bg _tb_bounded_wait _last_deployed_helm_revision _helm_revision_with_status _tb_recover_locked)" \
+    _script="$(declare -f has _bounded _tb_timeout _tb_bounded_bg _tb_bounded_wait _last_deployed_helm_revision _helm_revision_with_status _tb_recover_locked)" \
       || error "The installer is missing a function its helm lock's recovery runs. Re-download the installer, then re-run."
     _verdict="$(${_TB_HELM_LOCK[@]+"${_TB_HELM_LOCK[@]}"} "$BASH" -c "${_script}"$'\n''_tb_recover_locked "$@"' tb-helm-recover "${_sec[@]}" 2>>"${LOG_FILE:-/dev/null}")" || _rc=$?  # set-u-safe: _sec holds the five words assigned above
   else
@@ -319,6 +319,10 @@ _recover_pending_helm_release() {
     rolled-back-superseded)
       info "Rolled '$_rel' back to its newest earlier revision ($_vt): its history has no deployed one."
       log "Recovered '$_rel' from $_vs via helm rollback to superseded revision $_vt (no deployed revision in the history)."
+      ;;
+    rolled-back-unready)
+      warn "Rolling '$_rel' back to revision $_vt did not finish cleanly, but it is no longer interrupted, so this run goes on."
+      log "Recovered '$_rel' from $_vs: helm rollback to revision $_vt failed, and the release is no longer pending."
       ;;
     uninstalled)
       info "Cleared the half-finished release '$_rel'."
@@ -376,7 +380,10 @@ _recover_pending_helm_release() {
 #                             ... the history names no deployed revision, so the newest
 #                             `superseded` one REV
 #   no-target STATUS          ... but the history names no deployed or superseded revision: refused
-#   rollback-failed STATUS REV
+#   rolled-back-unready STATUS REV
+#                             the rollback failed (its --wait ran out, say), but the release,
+#                             read again, is no longer interrupted: the caller's upgrade can run
+#   rollback-failed STATUS REV   ... it still is, or could not be read again
 #   uninstalled STATUS        pending-install (revision 1 never deployed: there is no
 #                             good revision, so the half-install goes; the chart's
 #                             resource-policy: keep leaves the PVCs, docs/MIGRATIONS)
@@ -386,7 +393,7 @@ _recover_pending_helm_release() {
 # On the macOS node it runs in the bash lockf starts, so it uses only what
 # _recover_pending_helm_release hands that bash: no messages, no other globals.
 _tb_recover_locked() {
-  local out s hist target
+  local out s hist target ok=rolled-back
   # helm's own words are kept: a release helm cannot find is absent, but a read that
   # timed out or met an API error says nothing about it, and a release the caller
   # saw interrupted must not pass for finished on that.
@@ -409,12 +416,16 @@ _tb_recover_locked() {
       target="$(_last_deployed_helm_revision "$hist")"
       if [ -z "$target" ]; then
         # No deployed revision: the newest superseded one is the last that ran and was replaced.
-        target="$(_helm_revision_with_status "$hist" superseded)"
-        if [ -z "$target" ]; then echo "no-target $s"
-        elif helm rollback "$1" "$target" -n "$2" --wait --timeout 5m >>"$4" 2>&1; then echo "rolled-back-superseded $s $target"
-        else echo "rollback-failed $s $target"; fi
-      elif helm rollback "$1" "$target" -n "$2" --wait --timeout 5m >>"$4" 2>&1; then echo "rolled-back $s $target"
-      else echo "rollback-failed $s $target"; fi
+        target="$(_helm_revision_with_status "$hist" superseded)"; ok=rolled-back-superseded
+        if [ -z "$target" ]; then echo "no-target $s"; return 0; fi
+      fi
+      if helm rollback "$1" "$target" -n "$2" --wait --timeout 5m >>"$4" 2>&1; then echo "$ok $s $target"; return 0; fi
+      out="$(_bounded 30 helm status "$1" -n "$2" 2>&1)" || :
+      printf '%s\n' "helm status of '$1' after the failed rollback:" "$out" >>"$4" 2>&1 || :
+      case "$(awk '/^STATUS:/ {print $2; exit}' <<<"$out")" in
+        (deployed|failed|superseded) echo "rolled-back-unready $s $target" ;;
+        (*) echo "rollback-failed $s $target" ;;
+      esac
       ;;
     pending-install|uninstalling)
       if [ "$3" = no-destroy ]; then echo "refused $s"
@@ -426,8 +437,8 @@ _tb_recover_locked() {
   return 0
 }
 
-# _reconcile_override_args REL NS PIN57 — the --set words the adopt reconcile forces over the
-# release's reused values, in order, into _TB_RECONCILE_ARGS. PIN57=1 pins the 5.7 image.
+# _reconcile_override_args REL NS PIN57 — what the adopt reconcile forces over the release's reused
+# values (--set words, one --values file), in order, into _TB_RECONCILE_ARGS. PIN57=1 pins the 5.7 image.
 _reconcile_override_args() {
   # GPU keys are NOT --reuse-values-safe: it carries forward a prior release's GPU keys and
   # device-plugin block, so FORCE them to THIS run's decision, as dev mode does (_gpu_decision_set_args).
@@ -493,11 +504,43 @@ _reconcile_override_args() {
   _TB_RECONCILE_ARGS+=(${_TB_MAC_PROFILE_ARGS[@]+"${_TB_MAC_PROFILE_ARGS[@]}"})
   _mac_runner_set_args
   _TB_RECONCILE_ARGS+=(${_TB_MAC_RUNNER_ARGS[@]+"${_TB_MAC_RUNNER_ARGS[@]}"})
+  _reconcile_network_values
+}
+
+# _reconcile_network_values — hand helm this run's registry mirror and host proxy, as a fresh install
+# does. Both can carry a password, which --set would show in the process list: a 0600 --values file,
+# removed after the upgrade or by the run's exit. Neither set: the stored settings stand.
+_reconcile_network_values() {
+  local _np _own="" _file; _TB_RECONCILE_NET_DIR=""
+  # The cluster step exports NO_PROXY with TB_NO_PROXY_DEFAULTS added. With no entry beyond them
+  # this run set none, so the stored one stands (the chart adds its own cluster ranges).
+  while IFS= read -r _np; do
+    [[ -z "$_np" || ",${TB_NO_PROXY_DEFAULTS:-}," == *",${_np},"* ]] || _own=1
+  done < <(printf '%s\n' "${NO_PROXY:-${no_proxy:-}}" | tr -d ' \t' | tr ',' '\n')
+  # Streamed into the file, never held in a variable: the passwords stay out of bash -x.
+  tb_scratch_dir _TB_RECONCILE_NET_DIR tracebloc-reconcile || error "Could not make a private temporary folder for this run's proxy and registry settings."
+  _file="$_TB_RECONCILE_NET_DIR/values.yaml"
+  ( umask 077; { _chart_proxy_env_yaml | _reconcile_proxy_values "$_own" && _image_mirror_yaml; } >"$_file" ) \
+    || error "Could not write this run's proxy and registry settings to a private temporary file."
+  if grep -q '^env:' "$_file"; then log "Corporate proxy detected on host — propagating to client workloads via chart values."; fi
+  if [[ -n "${TRACEBLOC_IMAGE_REGISTRY:-}" ]]; then log "Image registry mirror configured — pulling all images from ${TRACEBLOC_IMAGE_REGISTRY}."; fi
+  if [[ -s "$_file" ]]; then _TB_RECONCILE_ARGS+=(--values "$_file"); else tb_scratch_rm "$_TB_RECONCILE_NET_DIR"; fi
+}
+
+# _reconcile_proxy_values OWN_NO_PROXY — _chart_proxy_env_yaml's lines (stdin) as an env: block for
+# helm to merge over the stored one. The port and the login belong to the proxy named here, so one
+# it does not have is emptied: the old proxy's login never goes to the new host.
+_reconcile_proxy_values() {
+  awk -v own="$1" '
+    /^$/ || (/^  NO_PROXY: / && own == "") { next }
+    { if (!seen["env"]++) print "env:"; print; split($0, k, /[ :]+/); seen[k[2]] = 1 }
+    END { n = split("PORT USERNAME PASSWORD", want, " ")
+          for (i = 1; seen["env"] && i <= n; i++) if (!(("HTTP_PROXY_" want[i]) in seen)) printf "  HTTP_PROXY_%s: \047\047\n", want[i] }'
 }
 
 # _adopted_client_release -- print "RELEASE NAMESPACE" of the first live client release, if any.
 _adopted_client_release() {
-  helm list -A --deployed --failed --pending --uninstalling 2>/dev/null | awk '/[[:space:]]client-[0-9]/ { print $1, $2; exit }'
+  _bounded "${TB_HELM_LIST_TIMEOUT:-20}" helm list -A --deployed --failed --pending --uninstalling 2>/dev/null | awk '/[[:space:]]client-[0-9]/ { print $1, $2; exit }'
 }
 
 # _reconcile_adopted_client — adopt path. provision_client (Step 3)
@@ -510,19 +553,19 @@ _adopted_client_release() {
 # authenticate. Returns 0 on a successful reconcile; non-zero (caller falls back to
 # the normal connect flow) when no live tracebloc release is found to reconcile.
 _reconcile_adopted_client() {
-  # provision_client (Step 3) hands over the adopted client id (UUID) + the marker on
-  # adopt (no password — the existing credential stands). Find the live client release
-  # and reconcile it in place. Enumerate it the same jq-free way the one-per-machine
-  # guard does — the full deployed/failed/pending-*/uninstalling set, so a
-  # release wedged by a killed helm op is discovered instead of adopt falling through
-  # to a password prompt it can't satisfy. One client per machine, so take the first.
-  local _rel="" _ns=""
-  read -r _rel _ns < <(_adopted_client_release) || true
+  # Find the live client release and reconcile it in place. Enumerate it the same jq-free
+  # way the one-per-machine guard does — the full deployed/failed/pending-*/uninstalling
+  # set, so a release wedged by a killed helm op is discovered. One client per machine, so
+  # take the first. A list that failed (pipefail) stops the run, never reads as no release:
+  # on that the caller issues a new credential.
+  local _rel="" _ns="" _found
+  _found="$(set -o pipefail; _adopted_client_release)" || _refuse_unseen_client
+  read -r _rel _ns <<<"$_found" || true
   if [[ -n "$_rel" ]]; then
     # Before the engine reads below: a removal still finishing leaves Secrets gone, PVCs held.
     # Once it finishes the release is gone with its namespace, so ask again: a normal connect installs.
     _tb_wait_namespace_terminated "$_ns"
-    [[ -z "$_TB_NS_WAITED" ]] || { _rel="" _ns=""; read -r _rel _ns < <(_adopted_client_release) || true; }
+    [[ -z "$_TB_NS_WAITED" ]] || { _found="$(set -o pipefail; _adopted_client_release)" || _refuse_unseen_client; read -r _rel _ns <<<"$_found" || true; }
   fi
   if [[ -z "$_rel" ]]; then
     warn "This secure environment is already registered, but no live tracebloc release was found here to reconcile — continuing with a normal connect."
@@ -530,6 +573,7 @@ _reconcile_adopted_client() {
   fi
 
   local _was="$namespace"; namespace="$_ns"
+  INSTALLED_CLIENT_NS="$_ns"; INSTALLED_CLIENT_RELEASE="$_rel"   # what step f reads (_client_release_in)
   # The last read before this run writes its stage into that release, as the one-client
   # guard's is on the install path (which an adopt returns ahead of): an earlier read that
   # was skipped (an API that did not answer) must not let this upgrade switch the stage. An
@@ -605,7 +649,7 @@ _reconcile_adopted_client() {
   _args+=("${_TB_RECONCILE_ARGS[@]}")  # set-u-safe: always holds the GPU and host-OS words
 
   # node-local (node-local storage) has no hostPath dirs to pre-create.
-  [[ "${TB_STORAGE_MODE:-node-local}" != "node-local" ]] && _ensure_release_dirs "$_ns"
+  if [[ "${TB_STORAGE_MODE:-node-local}" != "node-local" ]]; then _ensure_release_dirs "$_rel"; fi
 
   # clear any pending-* wedge left by a previously killed helm op before we
   # upgrade — otherwise this reconcile just fails with "another operation is in
@@ -639,6 +683,7 @@ _reconcile_adopted_client() {
     hint "  $(tb_helm_shown) -n $_ns rollback $_rel    (returns to the previous, working release)"
     error "Reconcile of the existing secure environment failed. Check the log for details: ${LOG_FILE:-}"
   fi
+  tb_scratch_rm "$_TB_RECONCILE_NET_DIR"
   # The release offboarding removes, by its own name: an adopted
   # release need not be named after its namespace. The record's namespace is
   # namespace, set to this release's above.

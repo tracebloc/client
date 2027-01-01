@@ -273,6 +273,18 @@ function Test-DownloadRetriable {
   return (-not ($Code -ge 400 -and $Code -le 499) -or $Code -eq 408 -or $Code -eq 429)
 }
 
+# What each Invoke-WebRequest here takes: the proxy, and install.sh's 300 s bound on a server
+# that takes the request and never answers. A body that stops is PowerShell 7.4's second bound,
+# and 5.1's own 300 s default; one that is slow but moving is never cut. The unstamped
+# installer's fetch of install-base.ps1 comes before the helper, so it passes the URL as set.
+$script:DlTimeoutSec = 300
+function Get-DownloadArgs {
+  $a = if (Get-Command Get-HostProxyArgs -ErrorAction Ignore) { Get-HostProxyArgs } elseif ($env:HTTPS_PROXY) { @{ Proxy = $env:HTTPS_PROXY } } else { @{} }
+  $a.TimeoutSec = $script:DlTimeoutSec
+  if ((Get-Command Invoke-WebRequest -CommandType Cmdlet).Parameters.ContainsKey('OperationTimeoutSeconds')) { $a.OperationTimeoutSeconds = $script:DlTimeoutSec }
+  return $a
+}
+
 # Fetch $Url to $Dest on the schedule above; $true = fetched, $false = not. Never
 # throws. Leaves the last outcome in $script:FetchStatus (the HTTP code, or 'none'
 # for no answer), $script:FetchTries, $script:FetchWaited (seconds slept),
@@ -295,8 +307,6 @@ function Invoke-DownloadOnSchedule {
   # like a hang. Function-local assignment -- the preference reverts
   # automatically when this function returns.
   $ProgressPreference = 'SilentlyContinue'
-  $proxyArgs = @{}
-  if ($env:HTTPS_PROXY) { $proxyArgs['Proxy'] = $env:HTTPS_PROXY }
   $max = $script:DlDelays.Count + 1
   $script:FetchUrl = $Url
   $script:FetchStatus = ''
@@ -306,7 +316,8 @@ function Invoke-DownloadOnSchedule {
   while ($true) {
     $script:FetchTries++
     try {
-      Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing -ErrorAction Stop @proxyArgs
+      $dlArgs = Get-DownloadArgs
+      Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing -ErrorAction Stop @dlArgs
       $script:FetchStatus = '200'
       return $true
     } catch {
@@ -430,16 +441,19 @@ function Get-OptionalWithTicks {
     [string]$Dest,
     [int]$TimeoutMinutes = 30
   )
+  try { $dlArgs = Get-DownloadArgs } catch {
+    $script:FetchUrl = $Url; $script:FetchTries = 1; $script:FetchWaited = 0; $script:FetchStatus = 'none'; $script:FetchError = "$_"
+    Log "Download of $Url failed: $($script:FetchError)"
+    return $false
+  }
   $job = Start-Job -InitializationScript { if ($env:SystemRoot) { Set-Location $env:SystemRoot } } -ScriptBlock {
-    param($u, $d, $proxy)
+    param($u, $d, $dlArgs)
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $proxyArgs = @{}
-    if ($proxy) { $proxyArgs['Proxy'] = $proxy }
-    Invoke-WebRequest -Uri $u -OutFile $d -UseBasicParsing -ErrorAction Stop @proxyArgs
-  } -ArgumentList $Url, $Dest, $env:HTTPS_PROXY
+    Invoke-WebRequest -Uri $u -OutFile $d -UseBasicParsing -ErrorAction Stop @dlArgs
+  } -ArgumentList $Url, $Dest, $dlArgs
 
-  $script:FetchUrl = $Url; $script:FetchTries = 1; $script:FetchWaited = 0; $script:FetchStatus = 'none'; $script:FetchError = ''
+  $script:FetchUrl = $Url; $script:FetchTries = 1; $script:FetchWaited = 0; $script:FetchStatus = 'none'; $script:FetchError = ''; $script:FetchErrorDetail = ''
   if (-not (Wait-JobWithTicks -Job $job -TimeoutSeconds ($TimeoutMinutes * 60))) {
     Remove-Job $job -Force -ErrorAction SilentlyContinue
     $script:FetchError = "still running after $TimeoutMinutes minutes"
@@ -448,8 +462,14 @@ function Get-OptionalWithTicks {
     return $false
   }
   $ok = ($job.State -eq 'Completed')
-  # The job's error is the only record of why the fetch failed; it goes to the log.
-  try { Receive-Job $job -ErrorAction Stop | Out-Null } catch { $ok = $false; $script:FetchError = "$_" }
+  # The job's State is the verdict: a request that fails ends it Failed. An error Receive-Job
+  # raises says why it failed; after a completed job it is only a log line.
+  try { Receive-Job $job -ErrorAction Stop | Out-Null } catch {
+    if (-not $ok) { $script:FetchError = "$_" }
+    # The message alone may not name the call that raised it; the id and the stack do.
+    $script:FetchErrorDetail = "$_ | $($_.FullyQualifiedErrorId) | $($_.Exception.GetType().FullName) | $($_.ScriptStackTrace) | $($_.InvocationInfo.PositionMessage)"
+    Log "Download job error: $($script:FetchErrorDetail)"
+  }
   if (-not $ok -and -not $script:FetchError) { $script:FetchError = "job ended $($job.State)" }
   Remove-Job $job -Force -ErrorAction SilentlyContinue
   $ok = ($ok -and (Test-Path -LiteralPath $Dest))

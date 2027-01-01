@@ -1,5 +1,6 @@
 {{- /* Refuse a Docker Hub registry before anything is patched: its frozen control plane reads only the legacy env names this chart no longer sets. */ -}}
 {{- include "tracebloc.assertRegistryIsNotDockerHub" . -}}
+{{- include "tracebloc.assertProxyLoginEncoded" . -}}
 {{- /* When HTTP_PROXY_HOST is set, tracebloc.proxyEnv owns these keys — it emits HTTP(S)_PROXY and a merged, cluster-safe NO_PROXY. Exclude them from the generic .Values.env passthrough below so a user-set NO_PROXY (or proxy var) is not re-emitted UNMERGED after proxyEnv — Kubernetes keeps the LAST duplicate env, which would drop the cluster-internal NO_PROXY entries and route in-cluster traffic through the proxy. When HTTP_PROXY_HOST is UNSET, proxyEnv renders nothing, so the exclusion list stays empty and the passthrough still emits a directly-set env.HTTP_PROXY / NO_PROXY — the pre-1.6.0 way to configure a corporate proxy. Dropping those unconditionally was an upgrade regression: gate the exclusion on proxyEnv being active. */ -}}
 {{- $proxyKeys := list -}}
 {{- if .Values.env.HTTP_PROXY_HOST -}}
@@ -39,6 +40,10 @@ spec:
     metadata:
       labels:
         app: manager
+      {{- with include "tracebloc.proxyLoginAnnotation" . }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       terminationGracePeriodSeconds: 60
       serviceAccountName: {{ include "tracebloc.serviceAccountName" . }}
@@ -349,7 +354,7 @@ spec:
         # `scripts/tests/qos-reachability.sh` asserts it now.
         #
         # requests.cpu was raised (100m -> 250m) so a mass restart doesn't throttle
-        # its startup to a crawl (the ~9m recovery seen on lukas-test); the interim
+        # its startup to a crawl (a ~9m recovery was measured); the interim
         # trim brings it to 150m -- the whole plane idles at 36m --
         # and the measured trim (2026-09-13) sets requests.memory to 192Mi from a
         # 105 MiB p95 / 103 MiB restart peak, while the LIMIT stays 1Gi, so the
@@ -577,11 +582,9 @@ spec:
         {{- end }}
         {{- /* Settings naming: the edge runtime names in this container
              (CLIENT_PVC above, the ingestor image, proxy URLs, envelope,
-             runtime class, single-node, node name) are emitted twice, legacy
-             and canonical TRACEBLOC_<name>, from one expression each, so a
-             jobs-manager reading either spelling resolves the same value.
-             Values keys (env.RESOURCE_REQUESTS etc.) are unchanged. Legacy
-             names stay until remove_by 2026-12-31. */}}
+             runtime class, single-node, node name) are set under their
+             canonical TRACEBLOC_<name> only, never beside the older name.
+             Values keys (env.RESOURCE_REQUESTS etc.) are unchanged. */}}
         - name: MYSQL_HOST
           value: "mysql-client"
         {{- if include "tracebloc.perIngestionTables" . }}
@@ -1085,10 +1088,8 @@ spec:
              last two are absent and jobs-manager reports a trigger `refused`
              instead of creating a Job it could not run.
 
-             Settings naming: each MYSQL_MIGRATION_* name is set
-             under its TRACEBLOC_ canonical too, from the same expression, so a
-             jobs-manager that reads the canonical first and an older one that
-             reads only the legacy name resolve the same Job.
+             Settings naming: each name is set under its TRACEBLOC_
+             canonical only.
 
              RELEASE_SECRET_NAME names `mysql-credentials`, not
              the release Secret: the Job reads only the MySQL passwords from it
@@ -1162,7 +1163,7 @@ spec:
              records, and the watcher is pods-monitor, so only its passthrough
              renders it; tracebloc.reportUsage gates the RBAC it needs. */}}
         {{- if and (ne $key "CLIENT_ENV") (ne $key "TRACEBLOC_ENV") (ne $key "RESOURCE_REQUESTS") (ne $key "TRACEBLOC_RESOURCE_REQUESTS") (ne $key "RESOURCE_LIMITS") (ne $key "TRACEBLOC_RESOURCE_LIMITS") (ne $key "RESOURCE_PROVENANCE") (ne $key "TRACEBLOC_RESOURCE_PROVENANCE") (ne $key "GPU_REQUESTS") (ne $key "TRACEBLOC_GPU_REQUESTS") (ne $key "GPU_LIMITS") (ne $key "TRACEBLOC_GPU_LIMITS") (ne $key "INFERENCE_RESOURCE_REQUESTS") (ne $key "TRACEBLOC_INFERENCE_RESOURCE_REQUESTS") (ne $key "INFERENCE_RESOURCE_LIMITS") (ne $key "TRACEBLOC_INFERENCE_RESOURCE_LIMITS") (ne $key "INFERENCE_GPU_REQUESTS") (ne $key "TRACEBLOC_INFERENCE_GPU_REQUESTS") (ne $key "INFERENCE_GPU_LIMITS") (ne $key "TRACEBLOC_INFERENCE_GPU_LIMITS") (ne $key "RUNTIME_CLASS_NAME") (ne $key "TRACEBLOC_RUNTIME_CLASS_NAME") (ne $key "SINGLE_NODE") (ne $key "TRACEBLOC_SINGLE_NODE") (ne $key "NODE_NAME") (ne $key "TRACEBLOC_NODE_NAME") (ne $key "CLIENT_ID") (ne $key "TRACEBLOC_CLIENT_ID") (ne $key "IMAGE_PULL_SECRET_NAME") (ne $key "TRACEBLOC_IMAGE_PULL_SECRET_NAME") (ne $key "RELEASE_NAME") (ne $key "TRACEBLOC_RELEASE_NAME") (ne $key "RELEASE_SECRET_NAME") (ne $key "TRACEBLOC_RELEASE_SECRET_NAME") (ne $key "MYSQL_MIGRATION_JOB_IMAGE") (ne $key "TRACEBLOC_MYSQL_MIGRATION_JOB_IMAGE") (ne $key "MYSQL_MIGRATION_SERVICE_ACCOUNT") (ne $key "TRACEBLOC_MYSQL_MIGRATION_SERVICE_ACCOUNT") (ne $key "MYSQL_MIGRATION_HELM_IMAGE") (ne $key "TRACEBLOC_MYSQL_MIGRATION_HELM_IMAGE") (ne $key "RESTRICTED_DNS_NAMESERVER") (ne $key "TRACEBLOC_RESTRICTED_DNS_NAMESERVER") (ne $key "RESTRICTED_DNS_CLUSTER_DOMAIN") (ne $key "TRACEBLOC_RESTRICTED_DNS_CLUSTER_DOMAIN") (ne $key "TRACEBLOC_SELINUX_LEVEL") (ne $key "REQUESTS_PROXY_URL") (ne $key "TRACEBLOC_REQUESTS_PROXY_URL") (ne $key "TRACEBLOC_REQUIRE_REQUESTS_PROXY") (ne $key "TRACEBLOC_INGEST_RUN_TOKEN") (ne $key "REPORT_USAGE") (ne $key "TRACEBLOC_REPORT_USAGE") (ne $key "TRACEBLOC_LOCAL_API_ENABLED") (ne $key "TRACEBLOC_LOCAL_API_PORT") (ne $key "TRACEBLOC_LOCAL_API_PUBLIC_PORT") (ne $key "TRACEBLOC_STORAGE_MODE") (not (has $key $proxyKeys)) (not (has $key $consentStopKeys)) $value }}
-        {{- include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env) | nindent 8 }}
+        {{- include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env "root" $) | nindent 8 }}
         {{- end }}
         {{- end }}
       - name: pods-monitor-container
@@ -1264,7 +1265,7 @@ spec:
           value: {{ if hasKey .Values.env "SINGLE_NODE" }}{{ .Values.env.SINGLE_NODE | quote }}{{ else }}{{ (default dict .Values.hostPath).enabled | default false | quote }}{{ end }}
         {{- range $key, $value := .Values.env }}
         {{- if and (ne $key "CLIENT_ENV") (ne $key "TRACEBLOC_ENV") (ne $key "RESOURCE_REQUESTS") (ne $key "TRACEBLOC_RESOURCE_REQUESTS") (ne $key "RESOURCE_LIMITS") (ne $key "TRACEBLOC_RESOURCE_LIMITS") (ne $key "RESOURCE_PROVENANCE") (ne $key "TRACEBLOC_RESOURCE_PROVENANCE") (ne $key "GPU_REQUESTS") (ne $key "TRACEBLOC_GPU_REQUESTS") (ne $key "GPU_LIMITS") (ne $key "TRACEBLOC_GPU_LIMITS") (ne $key "INFERENCE_RESOURCE_REQUESTS") (ne $key "TRACEBLOC_INFERENCE_RESOURCE_REQUESTS") (ne $key "INFERENCE_RESOURCE_LIMITS") (ne $key "TRACEBLOC_INFERENCE_RESOURCE_LIMITS") (ne $key "INFERENCE_GPU_REQUESTS") (ne $key "TRACEBLOC_INFERENCE_GPU_REQUESTS") (ne $key "INFERENCE_GPU_LIMITS") (ne $key "TRACEBLOC_INFERENCE_GPU_LIMITS") (ne $key "RUNTIME_CLASS_NAME") (ne $key "TRACEBLOC_RUNTIME_CLASS_NAME") (ne $key "SINGLE_NODE") (ne $key "TRACEBLOC_SINGLE_NODE") (ne $key "CLIENT_ID") (ne $key "TRACEBLOC_CLIENT_ID") (ne $key "CLIENT_PASSWORD") (ne $key "TRACEBLOC_CLIENT_PASSWORD") (ne $key "IMAGE_PULL_SECRET_NAME") (ne $key "TRACEBLOC_IMAGE_PULL_SECRET_NAME") (ne $key "RESTRICTED_DNS_NAMESERVER") (ne $key "TRACEBLOC_RESTRICTED_DNS_NAMESERVER") (ne $key "RESTRICTED_DNS_CLUSTER_DOMAIN") (ne $key "TRACEBLOC_RESTRICTED_DNS_CLUSTER_DOMAIN") (ne $key "TRACEBLOC_LOCAL_API_ENABLED") (ne $key "TRACEBLOC_LOCAL_API_PORT") (ne $key "TRACEBLOC_LOCAL_API_PUBLIC_PORT") (ne $key "TRACEBLOC_STORAGE_MODE") (not (has $key $proxyKeys)) (not (has $key $consentStopKeys)) $value }}
-        {{- include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env) | nindent 8 }}
+        {{- include "tracebloc.envPassthroughEntry" (dict "key" $key "value" $value "env" $.Values.env "root" $) | nindent 8 }}
         {{- end }}
         {{- end }}
       {{- if include "tracebloc.useImagePullSecrets" . }}

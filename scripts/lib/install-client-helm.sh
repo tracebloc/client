@@ -116,7 +116,7 @@ _adopt_orphaned_gpu_device_plugin() {
        app.kubernetes.io/managed-by=Helm --overwrite --request-timeout=10s \
        >> "${LOG_FILE:-/dev/null}" 2>&1 \
      && kubectl annotate daemonset "$ds" -n "$ns" \
-       "meta.helm.sh/release-name=${namespace}" \
+       "meta.helm.sh/release-name=${release:-$namespace}" \
        "meta.helm.sh/release-namespace=${namespace}" \
        --overwrite --request-timeout=10s \
        >> "${LOG_FILE:-/dev/null}" 2>&1; then
@@ -136,6 +136,19 @@ _refuse_other_client_id() {
     "To keep it, run the installer again with its Client ID." \
     "To use this Client ID instead, sign in as the account that owns it and delete it first:" \
     "This machine already runs the secure environment '${1}' (namespace '${2}'), and the Client ID given is '${TB_CLIENT_ID:-}'. tracebloc runs one secure environment per machine: it shares this cluster and the machine's resources, and tracebloc counts each one as separate capacity, so this run does not replace it."
+}
+
+# _refuse_unseen_client -- helm could not say what is installed here: stop, never read it as nothing.
+_refuse_unseen_client() {
+  echo ""
+  warn "Couldn't determine which secure environment (if any) is already installed here."
+  hint "tracebloc runs one secure environment per machine, so the installer won't risk overwriting"
+  hint "an existing secure environment it can't see — usually the cluster API is briefly unreachable."
+  hint "Check it and re-run:"
+  hint "  $(tb_kubectl_shown) cluster-info"
+  hint "  $(tb_helm_shown) list -A"
+  echo ""
+  error "Refusing to install without verifying what's already on this machine."
 }
 
 # The `localApi` block of the generated values: present only when the macOS node
@@ -207,6 +220,60 @@ _client_helm_previous_config() {
     fi
   fi
   return 0
+}
+
+# _client_helm_reissue -- a new credential for the client this run adopted, which
+# _client_helm_adopted_pair found no usable one for: step d's create again (provision.sh
+# _provision_mint, with the CLI it signed in), with --reissue. Ends the run unless a
+# password came back.
+_client_helm_reissue() {
+  local client_name="${namespace:-tracebloc}" client_location="" client_location_source="auto"
+  local _reuse_ns="$client_name" _plan_action="" _plan_name="${_TB_ENVIRONMENT_NAME:-}" _reissue=1
+  info "This machine holds no credential tracebloc accepts for '${client_name}' — issuing it a new one and reconnecting."
+  _provision_mint
+  [[ -n "${TRACEBLOC_CLIENT_PASSWORD:-}" ]] \
+    || error_said "Couldn't register this machine" "client create --reissue handed back no new credential. Re-run the installer to retry."
+}
+
+# _client_helm_adopted_pair -- the credential of an adopted client with no release here (a
+# first install that registered, then failed): nobody was shown its password, so it is not
+# asked for. The stored pair is used when its id is the adopted one, and kept when tracebloc
+# can't be reached. A new one is issued only when that pair is absent, another id's, or
+# definitely refused (_assess_credential_rejected's rule). The caller has read, from a helm
+# list that worked, that no release here holds a credential. Sets _have_pair=1 with
+# TB_CLIENT_ID / TB_CLIENT_PASSWORD, or _noninteractive_creds=1 with the new pair in
+# TRACEBLOC_CLIENT_ID / TRACEBLOC_CLIENT_PASSWORD. A supplied pair is left alone, and so is
+# the Windows installer's client run, whose CLI is not signed in: it goes on to the prompt.
+_client_helm_adopted_pair() {
+  [[ "$_noninteractive_creds" == 0 && -n "${TRACEBLOC_CLIENT_ID:-}" ]] || return 0
+  local _id _pw="" _verdict=none
+  _id="$(_sanitize_credential "$TRACEBLOC_CLIENT_ID")"
+  { _tb_trace_off; } 2>/dev/null   # the password stays out of bash -x's trace (output.sh)
+  if [[ -f "$values_file" && "$(_extract_yaml_value "$values_file" "clientId")" == "$_id" ]]; then
+    _pw="$(_extract_yaml_value "$values_file" "clientPassword")"
+  fi
+  if [[ -n "$_pw" ]]; then
+    tb_live "Verifying credentials..."
+    _verdict="$(verify_credentials "$_id" "$_pw")"
+    if [[ "$_verdict" == valid ]]; then tb_live_done "Credentials verified"; else tb_live_done; fi
+    if [[ "$_verdict" != invalid && "$_verdict" != inactive ]]; then
+      TB_CLIENT_ID="$_id"; TB_CLIENT_PASSWORD="$_pw"; _have_pair=1
+    fi
+  fi
+  _pw=""
+  _tb_trace_on
+  log "Adopted client with no release here; its stored credential: ${_verdict}"
+  if [[ "$_have_pair" == 1 ]]; then
+    TB_CRED_UNVERIFIED=0
+    if [[ "$_verdict" != valid ]]; then
+      TB_CRED_UNVERIFIED=1
+      warn "Couldn't reach tracebloc to verify credentials right now (a fresh secure environment will stay offline if they are wrong)."
+    fi
+    return 0
+  fi
+  if [[ -n "${TRACEBLOC_STDIN_CRED_FILE:-}" ]] || ! declare -F _provision_mint >/dev/null 2>&1; then return 0; fi
+  _client_helm_reissue
+  _noninteractive_creds=1
 }
 
 # The credentials: from TRACEBLOC_CLIENT_ID/PASSWORD, or the prompt; verified.
@@ -317,15 +384,7 @@ _client_helm_one_client_guard() {
   # Fail CLOSED when we couldn't enumerate what's here (API/helm failure): refuse
   # rather than risk overwriting a client the guard simply couldn't see.
   if [[ "${INSTALLED_CLIENT_UNKNOWN:-0}" == 1 ]]; then
-    echo ""
-    warn "Couldn't determine which secure environment (if any) is already installed here."
-    hint "tracebloc runs one secure environment per machine, so the installer won't risk overwriting"
-    hint "an existing secure environment it can't see — usually the cluster API is briefly unreachable."
-    hint "Check it and re-run:"
-    hint "  $(tb_kubectl_shown) cluster-info"
-    hint "  $(tb_helm_shown) list -A"
-    echo ""
-    error "Refusing to install without verifying what's already on this machine."
+    _refuse_unseen_client
   fi
   if [[ -n "$existing_id" && "$existing_id" != "$TB_CLIENT_ID" ]]; then
     _refuse_other_client_id "$existing_id" "$existing_ns"
@@ -694,9 +753,9 @@ _client_helm_prepare_apply() {
   _resolve_chart_ref
 
   # Said before the download line starts; rides _gpu_args below.
-  _collector_set_args fresh "$namespace" "$namespace"
+  _collector_set_args fresh "$release" "$namespace"
 
-  log "Installing $namespace from $chart_ref in namespace '$namespace'..."
+  log "Installing $release from $chart_ref in namespace '$namespace'..."
   # One line from here to the images on the node: the metrics wait, the chart and the
   # pulls (_download_services_progress ends it).
   tb_live "Downloading tracebloc services..."
@@ -704,7 +763,7 @@ _client_helm_prepare_apply() {
   # Pre-create per-release hostPath dirs so they're owned by the host user, not
   # root:root from kubelet's DirectoryOrCreate. See _ensure_release_dirs.
   # node-local (node-local storage) has no hostPath dirs to pre-create.
-  [[ "${TB_STORAGE_MODE:-node-local}" != "node-local" ]] && _ensure_release_dirs "$namespace"
+  if [[ "${TB_STORAGE_MODE:-node-local}" != "node-local" ]]; then _ensure_release_dirs "$release"; fi
 
   # wait out the metrics-server APIService registration race before helm
   # renders the resource-monitor DaemonSet (whose template hard-fails if the
@@ -730,12 +789,12 @@ _client_helm_prepare_apply() {
   # clear any pending-* wedge left by a previously killed helm op (Ctrl-C,
   # OOM, reboot) before we upgrade — otherwise this run just fails with "another
   # operation is in progress" (exit 1) and the machine stays wedged across every
-  # re-run. The release name equals the namespace on the normal install path.
+  # re-run.
   # Fail closed if recovery itself couldn't clear it.
-  if ! _recover_pending_helm_release "$namespace" "$namespace"; then
+  if ! _recover_pending_helm_release "$release" "$namespace"; then
     hint "Couldn't automatically clear the interrupted release. Recover it by hand, then re-run:"
-    hint "  first install:  $(tb_helm_shown) -n $namespace uninstall $namespace    (removes only the half-installed release)"
-    hint "  upgrade:        $(tb_helm_shown) -n $namespace rollback $namespace     (returns to the previous release)"
+    hint "  first install:  $(tb_helm_shown) -n $namespace uninstall $release    (removes only the half-installed release)"
+    hint "  upgrade:        $(tb_helm_shown) -n $namespace rollback $release     (returns to the previous release)"
     error "Client installation blocked by an interrupted previous helm operation. Check the log for details: ${LOG_FILE:-}"
   fi
 
@@ -795,7 +854,7 @@ _client_helm_upgrade() {
   # restarts below.
   local _prev_password _prev_unreadable=0
   { _tb_trace_off; } 2>/dev/null   # the password stays out of bash -x's trace (output.sh)
-  _prev_password="$(_client_password_from_secret "$namespace" "$namespace")" \
+  _prev_password="$(_client_password_from_secret "$release" "$namespace")" \
     || _prev_unreadable=1
   _tb_trace_on
   # The lock's prefix has a line of its own, so the call still starts its line, where
@@ -803,7 +862,7 @@ _client_helm_upgrade() {
   _tb_helm_lock
   spin_cmd_bounded "$(_tb_helm_deadline_s "$_helm_timeout_min")" "Installing your secure environment…" \
     ${_TB_HELM_LOCK[@]+"${_TB_HELM_LOCK[@]}"} \
-    helm upgrade --install "$namespace" "$chart_ref" \
+    helm upgrade --install "$release" "$chart_ref" \
     --namespace "$namespace" \
     --create-namespace \
     --cleanup-on-fail \
@@ -816,13 +875,13 @@ _client_helm_upgrade() {
     # (_recover_pending_helm_release), but name the manual unwedge too — on exit
     # 1, not only the 124 timeout.
     hint "If a re-run reports 'another operation is in progress', unwedge the release first:"
-    hint "  first install:  $(tb_helm_shown) -n $namespace uninstall $namespace    (removes only the half-installed release)"
-    hint "  upgrade:        $(tb_helm_shown) -n $namespace rollback $namespace     (returns to the previous release)"
+    hint "  first install:  $(tb_helm_shown) -n $namespace uninstall $release    (removes only the half-installed release)"
+    hint "  upgrade:        $(tb_helm_shown) -n $namespace rollback $release     (returns to the previous release)"
     error "Client installation failed. Check the log for details: ${LOG_FILE:-}"
   fi
-  # The release offboarding removes: named after its namespace on
-  # this path, which is the record's namespace field.
-  tb_record_write helm-release "$namespace" ""
+  # The release offboarding removes, by its own name; the record's namespace field is its
+  # namespace.
+  tb_record_write helm-release "$release" ""
 
   # kubectl and the tracebloc CLI default to the client namespace, with no -n flag.
   tb_kube_set_namespace "$namespace"
@@ -836,7 +895,7 @@ _client_helm_upgrade() {
   # and restarts; unreadable on both sides is a cluster nothing here can roll.
   local _now_password _changed=0
   { _tb_trace_off; } 2>/dev/null   # the password stays out of bash -x's trace (output.sh)
-  _now_password="$(_client_password_from_secret "$namespace" "$namespace")" || _now_password=""
+  _now_password="$(_client_password_from_secret "$release" "$namespace")" || _now_password=""
   if [[ "${TRACEBLOC_CREDENTIAL_REISSUED:-0}" == 1 ]] \
      || [[ "$_prev_unreadable" == 1 && -n "$_now_password" ]] \
      || _credential_changed_under_pods "$_prev_password" "$_now_password"; then
@@ -845,7 +904,7 @@ _client_helm_upgrade() {
   _prev_password=""; _now_password=""
   _tb_trace_on
   if [[ "$_changed" == 1 ]]; then
-    _restart_credential_consumers "$namespace" \
+    _restart_credential_consumers "$release" "$namespace" \
       || error "This machine's new credential is in place, but its services are still on the old one."
   fi
 }
@@ -891,17 +950,21 @@ install_client_helm() {
   # not re-provision. Step 3 marks that case with TRACEBLOC_CLIENT_ADOPTED=1 (+ the
   # UUID, no password). Honor it: reconcile the live release silently — no credential
   # prompt, no verify, no duplicate. Only if there's no live release to reconcile do
-  # we fall through to the normal connect flow below.
-  if [[ "${TRACEBLOC_CLIENT_ADOPTED:-}" == 1 ]] && _reconcile_adopted_client; then
-    # What helm did, as the fresh path says it below; no "installed" claim here,
-    # whether the install succeeded is step f's.
-    tb_live "Installing services..."
-    _installed_services_line "$namespace"
-    log "Reconciled adopted client in namespace '$namespace'"
-    return 0
+  # we fall through to the normal connect flow below, with the pair of _client_helm_adopted_pair.
+  local _have_pair=0
+  if [[ "${TRACEBLOC_CLIENT_ADOPTED:-}" == 1 ]]; then
+    if _reconcile_adopted_client; then
+      # What helm did, as the fresh path says it below; no "installed" claim here,
+      # whether the install succeeded is step f's.
+      tb_live "Installing services..."
+      _installed_services_line "$namespace"
+      log "Reconciled adopted client in namespace '$namespace'"
+      return 0
+    fi
+    _client_helm_adopted_pair
   fi
 
-  _client_helm_credentials
+  [[ "$_have_pair" == 1 ]] || _client_helm_credentials
   local existing_id="" existing_ns=""
   _client_helm_one_client_guard
   _mac_node_storage_steps
@@ -913,6 +976,9 @@ install_client_helm() {
   _client_helm_check_values_mode
   fi
 
+  # The release found here is upgraded by its own name; a second one beside it would claim
+  # the same resources, and helm refuses it.
+  local release; release="$(_client_release_in "$namespace")"
   local chart_ref="" _helm_timeout_min _gpu_args
   _client_helm_prepare_apply
   _client_helm_upgrade

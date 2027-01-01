@@ -140,6 +140,19 @@ _mac_ct_agent_loaded() {
   esac
 }
 
+# _mac_ct_refuse_no_gui -- refuse a Mac where this user has no GUI session to load the login
+# item into. launchctl's exit code for that is not documented, so no code is read: gui/<uid>
+# fails while user/<uid> answers. A launchctl that times out or answers neither goes on.
+_mac_ct_refuse_no_gui() {
+  local uid rc=0
+  [[ -z "${TRACEBLOC_SKIP_AUTOSTART:-}" ]] || return 0
+  uid="$(id -u)"
+  _bounded 30 launchctl print "gui/${uid}" </dev/null >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 && "$rc" -ne 124 ]] || return 0
+  _bounded 30 launchctl print "user/${uid}" </dev/null >/dev/null 2>&1 || return 0
+  error "Nobody is logged in at this Mac's screen as $(id -un), and the login item that keeps tracebloc running needs that. Log in at the screen, then re-run. To install without it, set TRACEBLOC_SKIP_AUTOSTART=1: after a reboot the node then stays down until you run \`tracebloc node ensure\`."
+}
+
 # _mac_ct_ensure_agent BIN -- the login item io.tracebloc.node, running BIN's
 # `node ensure`: written, recorded as a launch-agent and loaded into this login session.
 # A loaded agent whose plist is already these bytes is left as it is.

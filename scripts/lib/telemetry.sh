@@ -29,7 +29,7 @@
 #  comment on that function for the one thing that ingest endpoint changes.
 #
 #  Opt-out (on by default): TRACEBLOC_SKIP_TELEMETRY=1 (canonical),
-#  TRACEBLOC_NO_TELEMETRY=1 (legacy alias, remove_by 2026-12-31) or DO_NOT_TRACK=1.
+#  TRACEBLOC_NO_TELEMETRY=1 (older name, kept for good) or DO_NOT_TRACK=1.
 # =============================================================================
 
 # ── Identity (contract §10.1) ────────────────────────────────────────────────
@@ -166,7 +166,7 @@ TB_TELEMETRY_VERSION_RE='^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$'
 # How many events the local spool keeps. Bounded because it is a file on a
 # customer's machine that nothing drains until the host forwarder exists.
 # Settings naming: TRACEBLOC_TELEMETRY_SPOOL_MAX is canonical, TB_TELEMETRY_SPOOL_MAX
-# the legacy spelling (remove_by 2026-12-31); a non-empty canonical wins.
+# the legacy spelling (settings.sh's tb_warn_old_settings names it); a non-empty canonical wins.
 TB_TELEMETRY_SPOOL_MAX="${TRACEBLOC_TELEMETRY_SPOOL_MAX:-${TB_TELEMETRY_SPOOL_MAX:-50}}"
 
 # ── Clock ────────────────────────────────────────────────────────────────────
@@ -249,10 +249,9 @@ telemetry_run_handed_on() { _TB_TELEMETRY_RUN_STARTED=""; return 0; }
 #
 # UNION, not fallback (the settings-naming rule): every name is
 # read and ANY one set opts out. TRACEBLOC_SKIP_TELEMETRY is the canonical
-# spelling; TRACEBLOC_NO_TELEMETRY is the legacy alias, kept working until its
-# naming-canon.yml remove_by (2026-12-31) — do not drop it before then. Because
-# both are read, an opt-out a user already set cannot lapse across the rename, so
-# no reader-side migration window is needed. DO_NOT_TRACK is externally mandated
+# spelling; TRACEBLOC_NO_TELEMETRY is the older one and stays for good, with no
+# warning: dropping it would turn telemetry back on, without notice, for a user who
+# opted out with it. The tracebloc CLI keeps it too. DO_NOT_TRACK is externally mandated
 # and is never renamed. install-wsl.ps1 passes each of them into its WSL distro,
 # and install-wsl.Tests.ps1 holds its list to this one;
 # telemetry-vocabulary-agreement.sh fails if this list and the --help text

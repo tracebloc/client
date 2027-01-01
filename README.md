@@ -54,7 +54,7 @@ Your infrastructure
 - **Compute budgets** — enforces per-vendor FLOPs or runtime quotas
 - **Security boundaries** — namespace isolation, encrypted communication, audit logging
 - **Multi-framework support** — PyTorch, TensorFlow, custom containers
-- **Hardware scheduling** — CPUs, GPUs, TPUs via Kubernetes-native orchestration
+- **Hardware scheduling** — CPUs and GPUs via Kubernetes-native orchestration
 
 ## Security
 
@@ -84,7 +84,7 @@ irm https://tracebloc.io/i.ps1 | iex
 
 The installer pulls helper scripts from this repo at runtime — see [`scripts/install-k8s.sh`](scripts/install-k8s.sh), and on Windows the bootstrap [`scripts/install.ps1`](scripts/install.ps1) and [`scripts/install-wsl.ps1`](scripts/install-wsl.ps1), which runs those same scripts inside a WSL2 Linux distro. Those scripts are pinned to an **immutable release tag** and each is **verified against a cosign-signed manifest** before it runs; the install **fails closed** if verification can't complete (it never silently runs unverified code). See [docs/SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md) for the integrity model and how to verify a release by hand.
 
-**Kubernetes version.** The installer sets up the pinned, validated k3s version (`K8S_VERSION` in `scripts/spec/facts.env`, the single source of truth, which lives in the source repository and is stamped into the installer scripts published here; `install-k8s.sh --help` prints it). On Linux a re-run replaces a k3s binary that is not the pinned version in place. On a Mac it recreates the VM that runs k3s from the pinned image, on the same volume, so its data is kept.
+**Kubernetes version.** The installer sets up the pinned, validated k3s version (the default of `K8S_VERSION` in [`scripts/lib/settings.sh`](scripts/lib/settings.sh)). On Linux a re-run replaces a k3s binary that is not the pinned version in place. On a Mac it recreates the VM that runs k3s from the pinned image, on the same volume, so its data is kept.
 
 **Reinstalling on a machine that still holds data.** A *new* install (one that creates a fresh cluster) will not silently adopt data left behind by an earlier install. If it finds existing data under `TRACEBLOC_HOST_DATA_DIR` (default `~/.tracebloc`, both the flat and per-release layouts), it stops and asks you to choose **reuse** / **wipe** / **a different directory**. In-place upgrades that keep the existing cluster are unaffected — their data stays by design. For non-interactive runs pass `--reuse-data`, `--wipe-data`, or `--data-dir=<path>` (with no choice and no terminal the install aborts rather than adopting). This is the offboard-hygiene guard.
 
@@ -95,7 +95,7 @@ For existing Kubernetes clusters:
 ```bash
 helm repo add tracebloc https://tracebloc.github.io/client
 helm repo update
-helm install my-tracebloc tracebloc/client \
+helm install tracebloc tracebloc/client \
   --namespace tracebloc --create-namespace \
   -f my-values.yaml
 ```

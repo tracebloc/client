@@ -48,7 +48,9 @@ The following parts of the system are treated as trusted and are **not** in scop
 
 - The tracebloc backend (`*.tracebloc.io`) and its Azure infrastructure (Service Bus, App Insights, Application Runner).
 - The **jobs-manager** and **pods-monitor** containers (tracebloc/jobs-manager, tracebloc/pods-monitor).
+- The **egress gate** (`egress-gate`), which carries training traffic to tracebloc and holds the client's login (§4.1).
 - The **resource-monitor** DaemonSet (tracebloc/resource-monitor).
+- The **auto-upgrade** CronJob (on by default). Its ServiceAccount has full control of the release namespace and can gain cluster-admin, because it may rewrite the ClusterRoles this chart owns, its own included. Trust it as you would a cluster admin, or set `autoUpgrade.enabled: false` and upgrade by hand.
 - The customer's own Kubernetes cluster, including its worker nodes and admins.
 - Tracebloc engineers publishing the training base images (`tracebloc/*-cpu`, `tracebloc/*-gpu`) and the chart artifact.
 - The Helm chart itself and the values the customer provides at install time.
@@ -84,14 +86,14 @@ Seven explicit goals. Every defense in this document ties back to one or more of
 | # | Goal | Status on new-architecture (use_cases/) tasks | Status on legacy tasks |
 |---|---|---|---|
 | G1 | No long-lived edge credentials in training-pod env | 🟡 In progress (see [§8 residual risks](#8-residual-risks)) | 🟡 In progress |
-| G2 | No network egress except pre-approved in-cluster paths | ✅ Shipped — [NetworkPolicy](#42-network-egress-control) |
-| G3 | No Kubernetes API access from training pods | ✅ Shipped — [SA token off](#43-kubernetes-api-access) |
-| G4 | Non-root, no capabilities, seccomp, read-only rootfs | ✅ / ✅ / ✅ / ✅ | ✅ / ✅ / ✅ / ❌ (pending task-by-task migration) |
+| G2 | No network egress except pre-approved in-cluster paths | ✅ Shipped — [NetworkPolicy](#42-network-egress-control-g2) |
+| G3 | No Kubernetes API access from training pods | ✅ Shipped — [SA token off](#43-kubernetes-api-access-g3) |
+| G4 | Non-root, no capabilities, seccomp, read-only rootfs | ✅ / ✅ / ✅ / ✅ | ✅ / ✅ / ✅ / ✅ |
 | G5 | No cross-experiment read access | 🟡 Dataset sharing is by design; access is scoped to experiments the data scientist is authorized for |
-| G6 | No write access outside experiment scratch | ✅ Shipped — shared-volume is readOnly |
+| G6 | No write access outside experiment scratch | 🟡 The dataset volume is readOnly. A training pod can also write the shared logs volume (`/data/logs`) and its own experiment's resume and artifact-cache directories, see [§4.5](#45-storage-isolation-g5-g6) |
 | G7 | No cross-tenant Service Bus forgeability | 🟡 Pending backend work |
 
-Green = hard guarantee via chart or pod spec. Yellow = known remaining risk addressed in §8.
+Green = hard guarantee via chart or pod spec. Yellow = known remaining risk, described in §8 or in the section the row links.
 
 ---
 
@@ -104,6 +106,8 @@ The customer deploys a single Helm chart (this repo) that creates, in their clus
 - **mysql-client** (Deployment) — local MySQL for dataset metadata.
 - **resource-monitor** (DaemonSet) — per-node metrics collection. Requires `metrics-server` (polls `/apis/metrics.k8s.io/v1beta1`); the chart fails the install up front if it's missing. Disable via `resourceMonitor: false` on clusters where metrics-server cannot be installed. Note the *post*-install failure mode is silent: if metrics-server is later removed or broken, these pods keep reporting `Running` (no liveness or readiness probe) and simply stop sending heartbeats. Monitor heartbeat freshness, not pod restarts — there is no crash-loop to alert on.
 - **local API** (`localApi`, installer installs only) — a small listener in jobs-manager that the tracebloc dashboard, open in a browser on the same computer, uses to learn that the two are on one machine. **Off by default**, and the chart refuses to render it on anything but a single-machine cluster: on a shared cluster its NodePort would open a port on every node. The installer turns it on after mapping `127.0.0.1:47910` on the host to the NodePort, so nothing beyond the machine can reach it, and leaves it off (with a warning, never a failed install) when that port is already taken. Set `TRACEBLOC_LOCAL_API=off` before running the installer to opt out. The listener answers only a request carrying a one-time ticket that tracebloc's servers confirm belongs to someone allowed to reach this client; it checks the `Host` header (DNS rebinding) and the page's `Origin` before doing anything, parses no request body before then, and signs every answer with a key only tracebloc's servers and the confirmed browser hold, so a program pretending to be the client on that port cannot answer convincingly. Separately, at the end of an interactive install the installer opens the dashboard at its normal address. It sends no credential and asks tracebloc's servers for nothing to do so. When no browser opens, or the install runs over ssh, where a browser on this machine would open on its screen rather than in front of you, it prints the address instead.
+- **egress-gate** (Deployment) — the training pods' way to tracebloc. It checks each message and sends it on, logged in as the client.
+- **auto-upgrade** (CronJob, on by default) — checks hourly for a newer signed chart and runs `helm upgrade` on this release. To re-apply the whole chart it holds full control of the release namespace and write access to the chart's cluster-scoped objects, which is enough to gain cluster-admin (§1.2).
 - Supporting: ServiceAccount, RBAC Role/ClusterRole, PVCs, Secrets, optional NetworkPolicy, optional Namespace.
 
 When the backend assigns an experiment to this edge, jobs-manager creates a Kubernetes `Job`. The resulting pod runs a training image (`tracebloc/client-<category>-<arch>`) that executes the uploaded user code.
@@ -116,7 +120,14 @@ The rest of this document covers how the chart and jobs-manager constrain that p
 
 ### 4.1 Credential isolation (G1)
 
-Training pods do **not** carry long-lived tracebloc backend credentials. The jobs-manager is the only component authenticated to the backend; the narrow credentials a training pod needs are minted per-experiment and passed via environment variables.
+Two components log in to the tracebloc backend as the client: the **jobs-manager** and the **egress gate**. Both read the client's ID and password from the release Secret.
+
+What a training pod holds depends on its training engine:
+
+- **Pinned engine that advertises `no-backend-token`** (the chart's default for `prod`): the pod holds no tracebloc credential. It sends everything through the egress gate.
+- **Any other engine** (a floating one, which is the default outside `prod`, `images.training.pinned: false`, or images from a registry the pin does not name): the pod may still hold the client's long-lived backend token.
+
+The MySQL credentials a training pod needs are minted per experiment and passed as environment variables.
 
 The work to remove legacy `CLIENT_ID` / `CLIENT_PASSWORD` injection from training pods is in progress as a separate effort; see §8 for the residual risk until it lands.
 
@@ -128,11 +139,12 @@ The target model is least-privilege, one identity per job, with `edgeuser` retir
 
 | Identity | Scope | Used by | Status |
 |---|---|---|---|
+| **`root`** | the whole instance | MySQL itself, and jobs-manager at startup to create the accounts below (`DB_BOOTSTRAP_USER`/`DB_BOOTSTRAP_PASSWORD`) | On wherever the root password is rotated: every new install, and an existing one once it rotates. `bootstrapAccount: true` gives jobs-manager the dedicated `tb_bootstrap` account instead; it is off by default |
 | **per-experiment user** | `SELECT` on one experiment's physical table(s) only | training pods (injected via per-job Secret as `MYSQL_USER`/`MYSQL_PASSWORD`) | Shipped. On for `stg`/`prod` via `perExperimentDbCredsByEnv` — baked once staging and prod DROPped edgeuser |
 | **`tb_credmgr`** | `CREATE USER` + `SELECT … WITH GRANT OPTION` on `training_test_datasets.*` — mints the per-experiment users, nothing else | jobs-manager | Shipped with `perExperimentDbCreds` |
 | **`tb_meta`** | `ALL PRIVILEGES` on `metadata.*` only (no `*.*`, no `GRANT OPTION`) | jobs-manager + outbound gate metadata work | **Consumed** since S2. Always on, in every environment |
 | **`tb_ingest`** | `ALL PRIVILEGES` on `training_test_datasets.*` only (no `*.*`, no `GRANT OPTION`) | jobs-manager dataset work + spawned ingestion Jobs | **Consumed** since S2. Always on, in every environment |
-| **`edgeuser`** | `ALL PRIVILEGES ON *.*` — root-equivalent | **secure environments not yet upgraded to this chart only** — every secure environment on it authenticates the data plane as `tb_meta`/`tb_ingest` | Legacy; retirement in progress (§8.10) |
+| **`edgeuser`** | `ALL PRIVILEGES ON *.*` — root-equivalent | **secure environments not yet upgraded to this chart only** — every secure environment on it authenticates the data plane as `tb_meta`/`tb_ingest` | Legacy. Where the root password is rotated, jobs-manager revokes its privileges and drops it at startup, by default (§8.10) |
 
 The dedicated accounts are minted by jobs-manager at startup via runtime DDL (mirroring `ensure_tb_credmgr_account`), created `IDENTIFIED WITH mysql_native_password` so they survive the 5.7→8.4 datadir migration, each reset to exactly its one-database grant on every startup. Minting is **always on, in every environment**, and S2 shipped, so the consumers authenticate as the dedicated identities. The retired `serviceDbAccounts` and `serviceDbAccountsByEnv` values are accepted and ignored: a secure environment that stored `false` is migrated by its next upgrade, when jobs-manager mints both accounts at boot, and the upgrade's notes name the value it ignored.
 
@@ -150,40 +162,56 @@ The dedicated accounts are minted by jobs-manager at startup via runtime DDL (mi
 >
 > Only when every check passes does `tooling/ingestor-auto-pin.sh` open the pin PR. It moves the pin, its `VERIFIED` note and its `pinnedImageLabels` entry, and it runs the PR's required checks like any other. A read the verifier cannot make is a failed check. A failed check keeps the watch red, names the check in the run, and opens nothing; a person then re-verifies by hand with the same script, which needs `crane`, `cosign`, `gh` and `jq` and no Docker. A newer verified release closes the watch's older pin PR. It never follows the float onto a new line: moving `channelTags.prod` to a new line, and the pin with it, is a person's change.
 
-**Staged retirement:** **S1** mint `tb_meta` + `tb_ingest` (done) → **S2** switch jobs-manager, requests-proxy, and spawned ingestion Jobs off the hardcoded `edgeuser` constants onto the injected identities, and re-parent the `tb_credmgr` bootstrap → **S3** `REVOKE` `edgeuser` to nothing and `DROP USER`, fleet-staged. `edgeuser` must retain `CREATE USER` + `GRANT OPTION` until the bootstrap is re-parented, so the revoke is deliberately last.
+**Staged retirement:** **S1** mint `tb_meta` + `tb_ingest` (done) → **S2** switch jobs-manager, requests-proxy, and spawned ingestion Jobs off the hardcoded `edgeuser` constants onto the injected identities, and re-parent the `tb_credmgr` bootstrap → **S3** `REVOKE` `edgeuser` to nothing and `DROP USER`: jobs-manager does both at startup, once the root password is rotated and per-experiment credentials are on (§8.10). `edgeuser` must retain `CREATE USER` + `GRANT OPTION` until the bootstrap is re-parented, so the revoke is deliberately last.
 
 ### 4.2 Network egress control (G2)
 
 **Mechanism:** Kubernetes `NetworkPolicy` selected on the `tracebloc.io/workload: training` label, which the jobs-manager attaches to every spawned training pod.
 
-**Policy:**
+**Policy**, as the chart renders it by default for `prod`:
 
 ```yaml
 spec:
   podSelector:
     matchLabels:
       tracebloc.io/workload: training
-  policyTypes: [Ingress, Egress]
+  policyTypes:
+    - Ingress
+    - Egress
   ingress: []    # deny all inbound
   egress:
-    - to:   # DNS to the restricted resolver only (restrictedDns)
-        - podSelector: {matchLabels: {app: restricted-dns}}
+    - to:   # DNS, to the restricted resolver only (restrictedDns)
+        - podSelector:
+            matchLabels:
+              app: restricted-dns
       ports:
-        - {port: 5353, protocol: UDP}
-        - {port: 5353, protocol: TCP}
-    - to:   # external HTTPS only; NOT in-cluster pod/service CIDRs
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
+    - to:   # the in-cluster MySQL
+        - podSelector:
+            matchLabels:
+              app: mysql-client
       ports:
-        - {port: 443, protocol: TCP}
+        - port: 3306
+          protocol: TCP
+    - to:   # the egress gate, the pod's way to tracebloc
+        - podSelector:
+            matchLabels:
+              app: egress-gate
+      ports:
+        - port: 8888
+          protocol: TCP
 ```
+
+Two settings add a rule: `networkPolicy.training.allowExternalHttps: true` opens external 443, and a training engine that may still hold the client's token (§4.1) also gets the egress gateway on 3128.
 
 **What this blocks:**
 
 - Pod-to-pod traffic (can't reach jobs-manager's pod IP)
-- ClusterIP services (can't reach MySQL, can't reach the Kubernetes apiserver's service IP)
-- Non-443 egress (no SSH, no direct SMTP, no arbitrary ports)
+- Every in-cluster service the policy does not name, the Kubernetes apiserver's service IP included
+- All direct internet egress, on every port: 443 opens only with `allowExternalHttps: true`
 - All incoming connections
 
 **What this still allows:**
@@ -208,7 +236,7 @@ It is **on by default** wherever it can work: the default, `restrictedDns.enable
 
 Training pods set `automountServiceAccountToken: false` on the pod spec. No token is mounted at `/var/run/secrets/kubernetes.io/serviceaccount/token`. Training code cannot introspect or authenticate to the apiserver.
 
-The guarantee is enforced in two places — the base [`job.yaml`](../client-runtime/job.yaml) template and defensively again in the jobs-manager's `_prepare_job_config` — so the protection holds even if the template is edited.
+The guarantee is enforced in two places — the base `job.yaml` template inside the jobs-manager image and defensively again in the jobs-manager's `_prepare_job_config` — so the protection holds even if the template is edited.
 
 ### 4.4 Container runtime hardening (G4)
 
@@ -281,7 +309,7 @@ pod-security.kubernetes.io/audit: restricted
 
 `warn` surfaces violations in `kubectl` output; `audit` writes them to the cluster audit log. These are **visibility**, not enforcement — a tripwire against accidental regressions in pod specs.
 
-`enforce: restricted` is on by default on CSI-backed deployments (EKS/AKS/OC); bare-metal overrides it off via `ci/bm-values.yaml`. See §6.6 and §8.5.
+These labels, and `enforce: restricted` with them, are set only when the chart creates the namespace: `namespace.create: true`, which is **off by default**. A default install puts no Pod Security label on the release namespace, so add them yourself (§6.3). On bare metal, leave `enforce` off (§6.6, §8.5).
 
 ### 4.8 Installer supply-chain integrity (G8)
 
@@ -329,7 +357,7 @@ NetworkPolicy and Pod Security Admission behave differently depending on the cus
 | **Bare-metal** | depends on install | Calico / Cilium / kube-router: yes. Flannel alone: no | If Flannel-only, install a NetworkPolicy engine or disable the toggle |
 | **OpenShift** | OVN-Kubernetes | Yes (default) | No action — selector defaults differ, see below |
 
-**OpenShift DNS selector:** The CoreDNS selector must be overridden in [`ci/oc-values.yaml`](../client/ci/oc-values.yaml):
+**OpenShift DNS selector:** The CoreDNS selector must be overridden in your values:
 
 ```yaml
 networkPolicy:
@@ -353,17 +381,17 @@ networkPolicy:
 
 Anything else — notably **Flannel alone** and a **self-managed AWS VPC CNI** — does not enforce.
 
-**Silent-no-enforcement risk:** If `networkPolicy.training.enabled: true` on a cluster whose CNI does not enforce, the policy is created but ignored. Customers must verify their CNI enforces NetworkPolicy before relying on this layer. We default the EKS `ci/eks-values.yaml` to `enabled: false` for this reason.
+**Silent-no-enforcement risk:** If `networkPolicy.training.enabled: true` on a cluster whose CNI does not enforce, the policy is created but ignored. Customers must verify their CNI enforces NetworkPolicy before relying on this layer. The chart's default is `enabled: true` on every platform, EKS included. Where your CNI does not enforce, either fix it or set `enabled: false`, so that nobody reads the policy as protection.
 
-> Verified 2026-06 on `tb-client-dev-templates` (then EKS **self-managed** VPC CNI, NetworkPolicy disabled): a DNS-only egress NetworkPolicy did **not** block `https://example.com` — the probe returned `200`. On such a fleet, flipping `allowExternalHttps=false` is **cosmetic**: the rule renders and nothing enforces it.
+> Verified 2026-06 on the dev cluster (then EKS **self-managed** VPC CNI, NetworkPolicy disabled): a DNS-only egress NetworkPolicy did **not** block `https://example.com` — the probe returned `200`. On such a fleet, flipping `allowExternalHttps=false` is **cosmetic**: the rule renders and nothing enforces it.
 >
-> **Updated 2026-08 — both tracebloc EKS fleets now enforce.** `tb-client-dev-templates` (dev) and `tracebloc-clients-prod` (staging + prod) have since moved to the **managed** `vpc-cni` add-on with `enableNetworkPolicy=true` (verified via `aws eks describe-addon --cluster-name <c> --addon-name vpc-cni --query addon.configurationValues` → `{"enableNetworkPolicy":"true"}`). Egress NetworkPolicy is now **enforced** on both — the "cosmetic" caveat above applied to the older self-managed CNI, not to the current state. (Standard-mode reconcile window still applies; the `egress-enforcement` seal check retries across it.)
+> **Updated 2026-08 — both tracebloc EKS fleets now enforce.** The dev cluster and the shared staging + prod cluster have since moved to the **managed** `vpc-cni` add-on with `enableNetworkPolicy=true` (verified via `aws eks describe-addon --cluster-name <c> --addon-name vpc-cni --query addon.configurationValues` → `{"enableNetworkPolicy":"true"}`). Egress NetworkPolicy is now **enforced** on both — the "cosmetic" caveat above applied to the older self-managed CNI, not to the current state. (Standard-mode reconcile window still applies; the `egress-enforcement` seal check retries across it.)
 >
-> **Updated 2026-11 — the dev fleet is retired.** `tb-client-dev-templates` has been deleted, so `tracebloc-clients-prod` (staging + prod) is the one tracebloc EKS fleet cluster left.
+> **Updated 2026-11 — the dev fleet is retired.** Its cluster has been deleted, so the shared staging + prod cluster is the one tracebloc EKS fleet cluster left.
 
 ### 5.2 Pod Security Admission
 
-PSA requires Kubernetes 1.25+. On older clusters the labels are inert (no warnings, no audit events). The chart does not error out on older clusters; it just loses this layer.
+PSA is built into every Kubernetes version the chart supports: the chart refuses to install on anything older than 1.32. It acts only on a namespace that carries the labels (§6.3).
 
 ### 5.3 `runAsUser` and OpenShift arbitrary UIDs
 
@@ -455,22 +483,25 @@ Rotating replaces the credential; it does **not** remove the copies already stor
 
 ### 6.2 Verify CNI enforces NetworkPolicy
 
-Before trusting §4.2, verify the cluster's CNI actually enforces. Create a test pod with the training label and confirm a blocked destination is blocked:
+Before trusting §4.2, verify the cluster's CNI actually enforces. Create a test pod with the training label and confirm it reaches MySQL and nothing outside. This is for the default policy; with `allowExternalHttps: true`, `8.8.8.8:443` is open.
 
 ```bash
+# The pod cannot use the cluster DNS, so take MySQL's address first:
+kubectl -n <ns> get svc mysql-client -o jsonpath='{.spec.clusterIP}{"\n"}'
+
 kubectl -n <ns> run np-test --rm -it \
   --labels="tracebloc.io/workload=training" \
   --image=nicolaka/netshoot -- bash
 
 # Inside the pod:
-timeout 5 bash -c 'cat < /dev/tcp/mysql-client/3306' && echo FAIL || echo OK   # expect OK
-timeout 5 bash -c 'cat < /dev/tcp/8.8.8.8/443'       && echo OK   || echo FAIL  # expect OK
-timeout 5 bash -c 'cat < /dev/tcp/8.8.8.8/80'        && echo FAIL || echo OK   # expect OK
+timeout 5 bash -c ': < /dev/tcp/<mysql-ip>/3306' && echo OK   || echo FAIL  # expect OK: MySQL is reachable
+timeout 5 bash -c ': < /dev/tcp/8.8.8.8/443'     && echo FAIL || echo OK    # expect OK: the internet is blocked
+timeout 5 bash -c ': < /dev/tcp/8.8.8.8/80'      && echo FAIL || echo OK    # expect OK: the internet is blocked
 ```
 
-If any assertion reads the wrong way, the CNI is not enforcing — investigate before relying on §4.2.
+If an `8.8.8.8` line prints FAIL, the CNI is not enforcing: investigate before relying on §4.2. On a CNI that programs a new pod's policy after a delay, wait 15 seconds in the pod first. If only the MySQL line prints FAIL, training pods cannot load their dataset.
 
-<a id="egress-preflight-probe"></a>**Egress pre-flight probe (required gate before the §8.2 lockdown).** The check above proves the *allowed* rules behave; it does **not** prove the CNI can **block** egress, which is the whole point of the lockdown. Run this in a throwaway namespace on **every fleet** before flipping `allowExternalHttps=false`:
+<a id="egress-preflight-probe"></a>**Egress pre-flight probe (required gate before the §8.2 lockdown).** The check above needs an installed release that is already locked down. This one proves the CNI can **block** egress before you rely on the lockdown. Run this in a throwaway namespace on **every fleet** before flipping `allowExternalHttps=false`:
 
 ```bash
 NS=np-preflight
@@ -532,7 +563,7 @@ Chart versions bundle specific Dockerfile + jobs-manager builds. Mixing an old c
 
 ### 6.6 `enforce: restricted` on bare-metal
 
-`enforce: restricted` is the chart default for CSI-backed deployments. Bare-metal installs (`hostPath.enabled: true`) cannot use enforce because the privileged `init-mysql-data` container — required because kubelet does not apply `fsGroup` to hostPath volumes ([kubernetes/kubernetes#138411](https://github.com/kubernetes/kubernetes/issues/138411)) — would be rejected. `ci/bm-values.yaml` overrides `namespace.podSecurity.enforce` to `""` accordingly. `warn` and `audit` remain on so violations are still logged.
+`namespace.podSecurity.enforce` defaults to `restricted`, and applies only with `namespace.create: true` (off by default; §6.3 labels an existing namespace). Bare-metal installs (`hostPath.enabled: true`) cannot use enforce because the privileged `init-mysql-data` container — required because kubelet does not apply `fsGroup` to hostPath volumes ([kubernetes/kubernetes#138411](https://github.com/kubernetes/kubernetes/issues/138411)) — would be rejected. With `namespace.create: true` on bare metal, set `namespace.podSecurity.enforce: ""`. `warn` and `audit` remain on so violations are still logged.
 
 Node-level agents (`tracebloc-resource-monitor` DaemonSet) run in a separate namespace (`tracebloc-node-agents`) at `enforce: privileged` — they legitimately need hostPath access to `/proc` / `/sys` / cgroups, **and to the filesystems the client stores on** (`resourceMonitor.hostStoragePath`, default `/`, plus the relocated dataset tree where there is one — see below). The release namespace stays clean.
 
@@ -666,14 +697,16 @@ kubectl get namespace <ns> -o json \
 # expected: warn and audit keys set to "restricted"
 ```
 
+An empty result means the chart did not create the namespace, which is the default: label it yourself (§6.3).
+
 ### 7.7 No consumer resolves to the legacy shared MySQL identity
 
 Before revoking or dropping `edgeuser` on a fleet (§8.10 step 3), run the readiness
 verifier. It evaluates all three acceptance criteria against the live fleet and prints one
-verdict:
+verdict. The script is part of the chart's source and is not published with the chart:
 
 ```bash
-docs/migration-tools/edgeuser-drop-readiness.sh \
+edgeuser-drop-readiness.sh \
   --context <kube-context> --namespace <ns> \
   --baseline-datasets <N> --baseline-metadata <N> --baseline-identity root \
   --phase pre-revoke
@@ -726,9 +759,9 @@ Known gaps between the current state and a fully-hardened setup, with the owner 
 
 As of chart **1.9.96** the shipped defaults are deny-by-default (`egressProxy.routeWorkloads: true` + `networkPolicy.training.allowExternalHttps: false`): a new or upgraded install routes training egress through the gateway allowlist and drops the direct external-443 rule, so a malicious pod can no longer `requests.post()` to an arbitrary endpoint. **This is a config default, not a guarantee** — it only *enforces* on a CNI that enforces egress NetworkPolicy (§5.1); on a non-enforcing fleet the rule renders and blocks nothing. Existing fleets and non-enforcing CNIs still require the per-fleet gated rollout below. Charts `≥ 1.7.0` and `< 1.9.96` shipped the mechanism permissive (`routeWorkloads: false`, `allowExternalHttps: true`).
 
-> **Status (2026-09-08): the three tracebloc template fleets are sealed and enforcement-probe-verified** — dev (`tracebloc-templates` on `tb-client-dev-templates`), staging (`tracebloc-templates-stg`) and prod (`tracebloc-templates-prod`), the latter two on `tracebloc-clients-prod`. The dev fleet has since been retired and its cluster deleted. On each, the rendered training NetworkPolicy allows egress only to DNS + mysql(3306) + requests-proxy(8888) + egress-proxy(3128) — **no direct `0.0.0.0/0:443`** — and a training-labelled probe pod was **BLOCKED** on direct `1.1.1.1:443` and `huggingface.co:443` (after the VPC-CNI standard-mode reconcile window, ~≤16s), with HuggingFace also `403`-denied through the squid allowlist. Each fleet then ran a real `image_classification` experiment to **COMPLETED** through the gateway, its spawned training pod carrying `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`/`HF_DATASETS_OFFLINE=1` and `HTTPS_PROXY=egress-proxy-service:3128`. The HF runtime-fetch gate that previously **held** these mixed NLP-inclusive fleets is resolved: the jobs-manager now injects the offline flags, so an NLP template that would have runtime-fetched HuggingFace fails **closed at the library layer** — the clean "closed door" — rather than by an opaque network block. The fleet records are in [SEAL-CHECK.md](SEAL-CHECK.md). **New installs and any customer fleet still follow the per-fleet rollout below** — Gate 0 (CNI enforcement pre-flight) is non-negotiable, since the default only *enforces* where the CNI enforces egress NetworkPolicy.
+> **Status (2026-09-08): the three tracebloc template fleets are sealed and enforcement-probe-verified** — dev (`tracebloc-templates`, on its own cluster), staging (`tracebloc-templates-stg`) and prod (`tracebloc-templates-prod`), the latter two on one shared cluster. The dev fleet has since been retired and its cluster deleted. On each, the rendered training NetworkPolicy allows egress only to DNS + mysql(3306) + requests-proxy(8888) + egress-proxy(3128) — **no direct `0.0.0.0/0:443`** — and a training-labelled probe pod was **BLOCKED** on direct `1.1.1.1:443` and `huggingface.co:443` (after the VPC-CNI standard-mode reconcile window, ~≤16s), with HuggingFace also `403`-denied through the squid allowlist. Each fleet then ran a real `image_classification` experiment to **COMPLETED** through the gateway, its spawned training pod carrying `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`/`HF_DATASETS_OFFLINE=1` and `HTTPS_PROXY=egress-proxy-service:3128`. The HF runtime-fetch gate that previously **held** these mixed NLP-inclusive fleets is resolved: the jobs-manager now injects the offline flags, so an NLP template that would have runtime-fetched HuggingFace fails **closed at the library layer** — the clean "closed door" — rather than by an opaque network block. The fleet records are in [SEAL-CHECK.md](SEAL-CHECK.md). **New installs and any customer fleet still follow the per-fleet rollout below** — Gate 0 (CNI enforcement pre-flight) is non-negotiable, since the default only *enforces* where the CNI enforces egress NetworkPolicy.
 
-**Mechanism (chart 1.7.0):** an in-cluster **egress gateway** (`egressProxy`, a squid forward proxy) permits HTTPS CONNECT only to the FQDNs `egressProxy.allowlistByEnv` lists for the client's own environment (`env.TRACEBLOC_ENV`, unset is prod), plus any extra hosts an operator puts on `egressProxy.allowlist`. By default that is the tracebloc backend API host of that one environment, nothing else: a prod client's gateway does not permit the staging API. App Insights is not on the gateway allowlist any more: the edge stopped exporting there, the backend stopped handing out the credential, and `client/tests/egress_proxy_test.yaml` asserts its absence. Behind a corporate proxy the gateway chains upstream via `cache_peer`. With routing on, jobs-manager injects `HTTPS_PROXY=egress-proxy-service:3128` into each training pod (and drops the raw `HTTP_PROXY_HOST`), so backend traffic flows through the gateway; Service Bus already goes via the requests-proxy. The pod then needs no direct internet, and the external-443 rule can be dropped. `scripts/tests/egress-prose-agreement.sh` derives the allowlist and the two egress defaults from `client/values.yaml` and reddens on any document here that contradicts them.
+**Mechanism (chart 1.7.0):** an in-cluster **egress gateway** (`egressProxy`, a squid forward proxy) permits HTTPS CONNECT only to the FQDNs `egressProxy.allowlistByEnv` lists for the client's own environment (`env.TRACEBLOC_ENV`, unset is prod), plus any extra hosts an operator puts on `egressProxy.allowlist`. By default that is the tracebloc backend API host of that one environment, nothing else: a prod client's gateway does not permit the staging API. App Insights is not on the gateway allowlist any more: the edge stopped exporting there, the backend stopped handing out the credential, and `client/tests/egress_proxy_test.yaml` asserts its absence. Behind a corporate proxy the gateway chains upstream via `cache_peer`. A proxy login is kept in the `<release>-proxy-login` Secret, never in a ConfigMap or a literal env value, so the built-in `view` role cannot read it. With routing on, jobs-manager injects `HTTPS_PROXY=egress-proxy-service:3128` into each training pod (and drops the raw `HTTP_PROXY_HOST`), so backend traffic flows through the gateway; Service Bus already goes via the requests-proxy. The pod then needs no direct internet, and the external-443 rule can be dropped. `scripts/tests/egress-prose-agreement.sh` derives the allowlist and the two egress defaults from `client/values.yaml` and reddens on any document here that contradicts them.
 
 **Rollout (per fleet, progressive — each step reversible):**
 
@@ -753,7 +786,7 @@ As of chart **1.9.96** the shipped defaults are deny-by-default (`egressProxy.ro
 
 **Probe-host caveat (false pass).** Both the pre-flight probe and the `egress-enforcement` check read a refused TCP connect (curl exit 7) as "egress is blocked". A probe host that has **nothing listening on :443** refuses the same way, so it **passes without testing anything**. `enforcementProbeHost` must be a host that genuinely *accepts* TCP :443 when egress is open — the `1.1.1.1` default does. Before trusting a custom value, confirm it is reachable with the lockdown OFF; if that probe *also* fails to connect, the host is wrong, not the CNI. A DNS failure (exit 6) is reported INCONCLUSIVE and fails the check rather than passing it.
 
-**Residual:** the pod still holds `BACKEND_TOKEN` (it authenticates to the backend through the gateway). Scoping / short-TTL of that token is tracked under §8.1.
+**Residual:** where the training engine may still need the client's token (§4.1 says on which edges), the pod holds `BACKEND_TOKEN` and authenticates to the backend with it through the gateway. Scoping / short-TTL of that token is tracked under §8.1.
 
 ### 8.3 Backend token lifetime (SEC-06) — **mitigated for web sessions; JS-readable storage accepted as residual risk (2026-10-06)**
 
@@ -775,7 +808,7 @@ Previously the tracebloc backend issued Django REST Framework `authtoken` creden
 - **Revocation must stay fast and must work.** `/auth/revoke`, `/logout/` and the password-change and admin revocation paths are the containment mechanism; a regression in any of them turns a bounded exposure back into an unbounded one.
 - **Token TTL should not be lengthened** beyond 30 days without re-opening this decision.
 
-**Re-open this decision if** the web app starts handling materially more sensitive data, an XSS is found in production, a third-party script is added to the authenticated app surface, or the CSRF cost falls (for example if the API moves behind a framework with built-in CSRF handling). The backend implementation is preserved on branch `feat/971-httponly-session-cookie` (`547b98f8`) in the backend repository; it predates the backend's app decomposition and would need rebasing onto `accounts/`.
+**Re-open this decision if** the web app starts handling materially more sensitive data, an XSS is found in production, a third-party script is added to the authenticated app surface, or the CSRF cost falls (for example if the API moves behind a framework with built-in CSRF handling). A backend implementation exists, but it predates the backend's current structure and would need rework first.
 
 **Still open — SEC-07 "Remember Me" retention.** Not covered by this acceptance. Worth stating precisely, because the original SEC-07 framing is out of date: there is no 365-day session. The backend mints one bounded 30-day token for every web login and has no "remember me" concept at all; the frontend still writes a **365-day expiry on the cookie** carrying it. So the checkbox promises a year of a credential the server kills at 30 days, and a dead token lingers in script-reachable storage long after it stops working. That is a correctness and storage-hygiene problem, not a live 365-day exposure — but it leans on the same storage hygiene this acceptance now depends on.
 
@@ -785,7 +818,7 @@ Earlier versions of this document listed six task types (`image_classification`,
 
 ### 8.5 PSA `enforce: restricted` on bare-metal — **operator**
 
-`enforce: restricted` is the chart default for CSI-backed deployments (EKS/AKS/OC). Bare-metal installs cannot use enforce because kubelet does not apply `fsGroup` to hostPath volumes ([kubernetes/kubernetes#138411](https://github.com/kubernetes/kubernetes/issues/138411)), forcing the chart to render a privileged `init-mysql-data` chown container on the hostPath path. `ci/bm-values.yaml` overrides enforce to `""` so the install works; `warn` and `audit` remain on. If / when upstream fixes the hostPath fsGroup gap (or the chart moves to a rootless mysql image that doesn't need the chown), bare-metal can join the enforce default.
+`enforce: restricted` applies where the chart creates the namespace (`namespace.create: true`, off by default) or you label it yourself (§6.3). Bare-metal installs cannot use enforce because kubelet does not apply `fsGroup` to hostPath volumes ([kubernetes/kubernetes#138411](https://github.com/kubernetes/kubernetes/issues/138411)), forcing the chart to render a privileged `init-mysql-data` chown container on the hostPath path. Set `namespace.podSecurity.enforce: ""` there so the install works; `warn` and `audit` remain on. If / when upstream fixes the hostPath fsGroup gap (or the chart moves to a rootless mysql image that doesn't need the chown), bare metal can use enforce too.
 
 ### 8.6 NetworkPolicy silent no-op on unsupported CNI — **operator**
 
@@ -815,7 +848,7 @@ Envelope provenance, for completeness: `cpu=1,memory=2Gi` by default — the con
 
 - **Memory is untouched.** The DoS vector that matters stays closed — a tenant cannot consume another's memory, OOM it, or exceed its own limit.
 - **Noisy-neighbour is bounded by construction, not by trust.** Equal weights give each of N contenders ≥1/N of CPU time whatever the code does. A quota bounds the *ceiling*; a weight bounds the *floor*, which is the property a victim actually needs.
-- **Eviction changes class, not exposure.** kubelet ranks memory-pressure eviction by usage *above* requests, and a pod whose memory request equals its need never exceeds it. `priority-class.yaml` already designates training pods the preemption victims, to protect mysql.
+- **Eviction changes class, not exposure.** kubelet ranks memory-pressure eviction by usage *above* requests, and a pod whose memory request equals its need never exceeds it. To make the scheduler preempt training pods before mysql as well, set `priorityClass.create: true` and `priorityClass.name`; it is off by default.
 - **Deliberate CPU-burning is charged, and the alignment is exact.** The compute budget meters `CPU_FLOPS_BENCHMARK × cpu_usage × time` — burning CPU is precisely what it bills. A tenant degrading a rival spends their own allocation and gets paused when it runs out (`experiment_utils.py` refuses a start at ≥99% of allocation and accumulates atomically under `select_for_update`).
 
 Rejected alternative, recorded: keeping `limits` at a generous fraction would have preserved the old sentence literally, but CPU quota throttles in **bursts** and multi-threaded processes suffer most — our pods run N dataloader workers plus a torch thread pool — so a ceiling reintroduces a fraction of the very problem the proportional-share change exists to remove.
@@ -835,7 +868,7 @@ from the OS package manager (or an internal mirror) before running the
 installer, so the bootstrap uses a cosign you already trust. Documented in
 [docs/SUPPLY_CHAIN.md §6](SUPPLY_CHAIN.md#6-operator-guidance--verifying-a-release-by-hand).
 
-### 8.10 `edgeuser` MySQL root-equivalence (G1) — **security / platform, rollout in progress**
+### 8.10 `edgeuser` MySQL root-equivalence (G1) — **security / platform, automatic once the root password is rotated**
 
 The in-cluster MySQL identity `edgeuser` is provisioned root-equivalent (`ALL PRIVILEGES ON *.* WITH GRANT OPTION`). Every secure environment on this chart authenticates the data plane as `tb_meta`/`tb_ingest`: the service accounts are always on, and a stored `false` is ignored, so an existing secure environment migrates on its next upgrade. Until then, one still on an older chart authenticates jobs-manager, requests-proxy, and the ingestion pods as `edgeuser` (§4.1.1). Any of those components compromised while holding `edgeuser` holds the whole MySQL instance — both the metadata DB and every customer's dataset tables.
 
@@ -844,9 +877,9 @@ The in-cluster MySQL identity `edgeuser` is provisioned root-equivalent (`ALL PR
 **Rollout (per fleet, staged, each step reversible until S3):**
 1. **S1 — mint (done).** jobs-manager mints `tb_meta` + `tb_ingest` at startup, always.
 2. **S2 — switch consumers (done; always on; existing edges migrate on upgrade).** Move jobs-manager and requests-proxy off the hardcoded `edgeuser` constants onto `tb_meta`/`tb_ingest`; stamp `tb_ingest` onto spawned ingestion Jobs (`DB_USER`/`DB_PASSWORD`); re-parent the `tb_credmgr` bootstrap. Verify heartbeat `information_schema` dataset visibility, not just "no exceptions" — over-revoking degrades silently.
-3. **S3 — retire.** With `perExperimentDbCreds` universally on (the service accounts always are) and S2 shipped, `REVOKE` `edgeuser` to nothing and `DROP USER`. Prod-irreversible; gated on a `SHOW GRANTS FOR 'edgeuser'@'%'` snapshot as the rollback reference. Confirm readiness with [§7.7](#77-no-consumer-resolves-to-the-legacy-shared-mysql-identity) — `docs/migration-tools/edgeuser-drop-readiness.sh` — rather than by eye; it is the machine form of the three-criteria gate and fails closed.
+3. **S3 — retire (automatic by default).** jobs-manager revokes `edgeuser`'s privileges and drops the account at startup, in `stg` and `prod`, once the MySQL root password is rotated and `perExperimentDbCreds` is on. The drop cannot be undone. Set `dropEdgeuser: false` to keep the account with no privileges, or `narrowEdgeuser: false` to leave it as it is. To retire it by hand instead, take a `SHOW GRANTS FOR 'edgeuser'@'%'` snapshot first and confirm readiness as in [§7.7](#77-no-consumer-resolves-to-the-legacy-shared-mysql-identity) rather than by eye.
 
-**Residual until S3 completes fleet-wide:** the root-equivalent account still exists, and a secure environment not yet upgraded to this chart still authenticates as it. `edgeuser` intentionally retains `CREATE USER` + `GRANT OPTION` until the `tb_credmgr` bootstrap is re-parented (S2), so the revoke is deliberately the last step.
+**Residual until then:** on a secure environment whose root password is not rotated yet, the root-equivalent account still exists, and one not yet upgraded to this chart still authenticates as it. `edgeuser` intentionally retains `CREATE USER` + `GRANT OPTION` until the `tb_credmgr` bootstrap is re-parented (S2), so the revoke is deliberately the last step.
 
 ---
 
@@ -900,7 +933,7 @@ Cross-reference for reviewers and contributors.
 - **2026-08** — Documented the MySQL database identity model (§4.1.1) and the `edgeuser` root-equivalence retirement (§8.10) close-out.
 - **2026-08** — Flipped the shipped chart defaults to **deny-by-default egress** (`egressProxy.routeWorkloads: true` + `networkPolicy.training.allowExternalHttps: false`, chart 1.9.96) so new/upgraded installs are locked down out of the box. Per-fleet enforcement still follows the §8.2 gated rollout (CNI pre-flight → verify a run → drop the rule → seal-check); non-enforcing CNIs render the rule without blocking.
 - **2026-08** — Sharpened the §8.2 egress-lockdown guidance: named the enforcing CNIs concretely in §5.1 (including the EKS `vpc-cni` managed add-on `enableNetworkPolicy=true` prerequisite), added the §6.2 egress pre-flight probe as a required gate before the flip, and gave §8.2 a drain → flip → verify → rollback rollout with the probe-host false-pass caveat. Fleet runbook in [SEAL-CHECK.md](SEAL-CHECK.md).
-- **2026-09-08** — Recorded the egress seal as **sealed + enforcement-probe-verified** across all three tracebloc template fleets — dev (`tb-client-dev-templates`), staging + prod (`tracebloc-clients-prod`) — in §8.2, and corrected the §5.1 staging-fleet cluster attribution to match. The hold lifted because the HF runtime-fetch gate now ships `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`/`HF_DATASETS_OFFLINE`, so an NLP template fails closed at the library layer. New/customer fleets still follow the §8.2 gated rollout. Fleet records in [SEAL-CHECK.md](SEAL-CHECK.md).
+- **2026-09-08** — Recorded the egress seal as **sealed + enforcement-probe-verified** across all three tracebloc template fleets — dev on its own cluster, staging + prod on a shared one — in §8.2, and corrected the §5.1 staging-fleet cluster attribution to match. The hold lifted because the HF runtime-fetch gate now ships `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`/`HF_DATASETS_OFFLINE`, so an NLP template fails closed at the library layer. New/customer fleets still follow the §8.2 gated rollout. Fleet records in [SEAL-CHECK.md](SEAL-CHECK.md).
 - **2026-09-18** — Corrected §8.2, which still said the egress gateway allowlist permits App Insights although it no longer does (`client/tests/egress_proxy_test.yaml` asserts the absence). Corrected the TL;DR network row, which still read as if direct external HTTPS were the default. Added `scripts/tests/egress-prose-agreement.sh`, which derives the egress defaults and the allowlist from `client/values.yaml` and reddens on any document that contradicts them, with `egress-prose-mutations.sh` proving it can fail.
 - **2026-10-06** — Recorded the **SEC-06 residual-risk acceptance** in §8.3: the web-session token stays in JS-readable storage; the `httpOnly`-cookie migration was assessed and declined on CSRF and frontend-rework cost against an already-bounded, revocable 30-day token (the migration was closed unmerged). Names the compensating controls this now leans on — XSS in the web app is a session-compromise class of bug, revocation paths are load-bearing, and the 30-day TTL should not grow — plus the conditions that re-open the decision. SEC-07 "Remember Me" retention is explicitly *not* covered, and is now tracked standalone — with the correction that it is a client-side cookie-expiry mismatch against the backend's single 30-day TTL, not the 365-day session the original finding described.
 - **2026-10-19** — §5.5: the macOS node now publishes the local API on `127.0.0.1:47910`, as k3d does, and its packet filter lets this Mac alone to the NodePort behind it; the install reads that rule back, and the live suite's check 29 proves it from this Mac, with the rule taken out as its mutation row. It replaces "no NodePort on the Mac".
@@ -913,9 +946,10 @@ Cross-reference for reviewers and contributors.
 - **2026-11-01** — §4.2: restricted DNS (`restrictedDns.enabled`) is on by default wherever the egress gateway routes trainings, so on every machine type, not only on the macOS node; `false` turns it off. §5.5 says so for the other platforms.
 - **2026-11-03** — §8.3: the per-run ingestion token is on for `prod` too, except on a secure environment that runs the held `images.ingestor.prodDigest` ingestor, which keeps the shared token.
 - **2026-11-06** — §4.1.1, §8.3, §8.10: the `tb_meta`/`tb_ingest` service accounts are always on in every environment; a stored `serviceDbAccounts: false` is ignored and the secure environment migrates on its next upgrade. Prod runs one ingestor pin, on the `0.12` line. The `v0.8.2` `prodDigest` pin, its acknowledged-drift hold and the ordering constraint are gone, so the per-run ingestion token is on for every prod secure environment.
-- **2026-11** — The dev fleet is retired: its cluster `tb-client-dev-templates` was deleted. §5.1 and §8.2 say so, and [SEAL-CHECK.md](SEAL-CHECK.md) marks its row; the staging and prod records are unchanged.
+- **2026-11** — The dev fleet is retired: its cluster was deleted. §5.1 and §8.2 say so, and [SEAL-CHECK.md](SEAL-CHECK.md) marks its row; the staging and prod records are unchanged.
 - **2026-12-11** — §4.1.1: prod's one ingestor pin moves from the `0.12` line to the `0.13` line (`channelTags.prod` and `images.ingestor.prodDigestServiceDb`), so prod edges read a bare-stem `labels.csv` as text. The drift watch keeps moving the pin within the new line.
 - **2026-12-31** — §8.2: the rollback restores an earlier opt-out only. The rollout now records the fleet's own `allowExternalHttps` value first, because setting `true` on a fleet that was already at `false` opens a sealed edge.
+- **2026-12-31** — Corrected statements that did not match the chart: auto-upgrade can gain cluster-admin (§1.2, §3); the Pod Security labels need `namespace.create: true` (§4.7, §6.6, §8.5); which training pods still hold the client's token (§4.1, §8.2); jobs-manager's MySQL root password and the automatic `edgeuser` retirement (§4.1.1, §8.10); the §4.2 policy, now the default render; and the §6.2 manual check, which expected the opposite of the default policy.
 
 ---
 

@@ -118,6 +118,10 @@ spec:
     metadata:
       labels:
         app: {{ include "tracebloc.resourceMonitorName" . }}
+      {{- if include "tracebloc.proxyUrlHasLogin" . }}
+      annotations:
+        {{- include "tracebloc.proxyLoginAnnotation" . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "tracebloc.resourceMonitorName" . }}
       # NEEDED. resource-monitor-rbac.yaml binds this SA to a ClusterRole over

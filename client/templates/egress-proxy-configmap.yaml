@@ -54,7 +54,12 @@ data:
 
     # Corporate-proxy chaining: when the cluster sits behind a corporate proxy,
     # forward upstream through it instead of going direct (mirrors tracebloc.proxyEnv).
-    cache_peer {{ .Values.env.HTTP_PROXY_HOST }} parent {{ .Values.env.HTTP_PROXY_PORT | default 8080 }} 0 no-query default{{ if .Values.env.HTTP_PROXY_USERNAME }} login={{ .Values.env.HTTP_PROXY_USERNAME }}:{{ .Values.env.HTTP_PROXY_PASSWORD }}{{ end }}
+    {{- if include "tracebloc.proxyUrlHasLogin" . }}
+    # The proxy needs a login, so its cache_peer line is mounted from a Secret.
+    include /etc/squid/proxy-login/squid-peer.conf
+    {{- else }}
+    {{ include "tracebloc.squidPeer" . }}
+    {{- end }}
     never_direct allow all
     {{- end }}
 {{- end }}

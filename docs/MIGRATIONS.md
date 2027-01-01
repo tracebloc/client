@@ -18,13 +18,35 @@ This bit us on 2026-04-22, and a related variant bit us again on 2026-04-27. See
 
 ## Pre-flight verification (mandatory)
 
+### 1. Was the release last written by chart 1.9.180 or later?
+
+```bash
+# the CHART column
+helm list -n <ns>
+# the key names in the release Secret (no values are printed)
+kubectl -n <ns> get secret <release>-secrets -o json | jq -r '.data | keys[]'
+```
+
+**If the chart is older than 1.9.180 (every `eks-1.0.x` is), do not uninstall the release. Neither Option A nor Option C moves its data to the current chart.** Such a release never wrote `TRACEBLOC_CLIENT_ID` and `TRACEBLOC_CLIENT_PASSWORD`, so the chart refuses the install, and it does so after the old release is gone:
+
+- **with the old Secret restored**, because it "has no TRACEBLOC_CLIENT_ID and TRACEBLOC_CLIENT_PASSWORD keys, so it was last written by a client chart older than 1.9.180";
+- **without it**, because the namespace "already has MySQL data", "but neither Secret that holds its passwords exists".
+
+`helm template` shows neither refusal, because it does not read the cluster. With `--dry-run=server` it reads the cluster as it is before the uninstall, so a clean result there does not prove the install will pass either.
+
+If the datasets can be ingested again, reinstall instead: [client/MIGRATION.md](../client/MIGRATION.md#a-secure-environment-last-updated-before-19180-is-reinstalled) has the steps. If they cannot, leave the release running and contact support@tracebloc.io.
+
+**If it still runs MySQL 5.7**, keep the 5.7 image pin in the new release's values. The chart's default is MySQL 8.4, which refuses to start over 5.7 data. The [1.10.0 upgrade note](../client/MIGRATION.md#upgrading-to-1100--mysql-84-is-the-default-engine) shows how to check, and the pin.
+
+### 2. Does the stored manifest keep what you need?
+
 Before uninstalling the old release, check whether its stored manifest has the keep annotation on every resource you intend to preserve:
 
 ```bash
-helm get manifest <release> -n <ns> | grep -B2 -A1 'resource-policy'
+helm get manifest <release> -n <ns> | grep -B5 -A1 'resource-policy'
 ```
 
-For every PVC / StorageClass / Namespace / Secret you must keep, verify the annotation is present in the output. If it's missing, **do not rely on live-annotating them** — pick one of the three options below.
+For every PVC / StorageClass / Namespace / Secret you must keep, verify the annotation is present in the output. If it's missing, **do not rely on live-annotating them** — use Option A or Option C below.
 
 ---
 
@@ -36,6 +58,8 @@ There are two real options — **A** (preferred) and **C** (fallback). A third a
 
 If the old chart supports passing extra annotations on PVCs via values (or you have a post-renderer), run an upgrade that adds `helm.sh/resource-policy: keep`. This updates the stored manifest. Subsequent `helm uninstall` honours it.
 
+**Not for a release last written by a chart older than 1.9.180** ([pre-flight check 1](#1-was-the-release-last-written-by-chart-19180-or-later)): the PVCs survive, and the current chart then refuses to install over them.
+
 ```bash
 helm upgrade <release> <old-chart> -n <ns> \
   -f <current-values>.yaml \
@@ -45,6 +69,8 @@ helm get manifest <release> -n <ns> | grep 'resource-policy'
 ```
 
 Only works if the chart exposes an annotations value. Many older charts don't.
+
+**Keeping the PVCs is not enough on its own: save the credentials Secrets before the uninstall too** (Option C, step 0). `helm uninstall` deletes `<release>-secrets`. On a chart older than 1.9.205 that Secret holds the only copy of the MySQL passwords, and the install is refused until you restore it (Option C, step 4). Install under the same release name in the same namespace, or Helm will not adopt the kept PVCs.
 
 ### Option B — strip Helm ownership from the resource — DOES NOT WORK
 
@@ -69,6 +95,8 @@ If you find yourself reaching for Option B, you actually want Option A or Option
 ### Option C — accept PVC deletion, rely on PV `reclaimPolicy: Retain` (FALLBACK)
 
 If neither A nor B works and the underlying storage is `Retain`, the data survives PVC deletion. You'll need to rebuild the PVCs manually after uninstall:
+
+**Not for a release last written by a chart older than 1.9.180** (this includes `eks-1.0.x`): the current chart refuses the restored Secret in step 4, after the release is already gone. See [pre-flight check 1](#1-was-the-release-last-written-by-chart-19180-or-later).
 
 **Save the credentials Secrets FIRST.** The release has two:
 
@@ -180,21 +208,22 @@ Only safe if the PV's `reclaimPolicy` is `Retain`. With `Delete` you lose data t
 
 ## Before uninstall: checklist
 
-1. `helm get manifest <release> -n <ns> | grep resource-policy` — keep annotation present for every resource you must preserve? On chart 1.9.205 and later this includes the `mysql-credentials` Secret beside the PVCs; on an older chart there is none, and the MySQL passwords leave with the release Secret. Either way, back up `<release>-secrets` and, on 1.9.205 and later, `mysql-credentials` before an Option C uninstall (step 0).
+1. `helm get manifest <release> -n <ns> | grep resource-policy` — keep annotation present for every resource you must preserve? On chart 1.9.205 and later this includes the `mysql-credentials` Secret beside the PVCs; on an older chart there is none, and the MySQL passwords leave with the release Secret. Either way, back up `<release>-secrets` and, on 1.9.205 and later, `mysql-credentials` before any uninstall (Option C, step 0).
 2. `kubectl get pv $(kubectl get pvc -n <ns> -o jsonpath='{.items[*].spec.volumeName}') -o custom-columns=NAME:.metadata.name,RECLAIM:.spec.persistentVolumeReclaimPolicy` — all `Retain`?
 3. Logical backup taken (for MySQL: `mysqldump | gzip > backup.sql.gz` **inside the pod**, then `kubectl cp` out — `kubectl exec > file` streams of >100 MB silently truncate)?
 4. Snapshot of the underlying storage (EFS / EBS / NFS) taken?
 5. Translated values file rendered (`helm template ... --dry-run=server`) and reviewed?
 6. PVC name + storageClassName + size in the new chart match the existing PVCs?
 7. **No active workloads in the namespace beyond the release itself.** `kubectl get jobs -n <ns>` for spawned training Jobs; `kubectl get pods -n <ns>` for anything else mounting the release's PVCs. Active pods hold PVCs in `Terminating` via the `kubernetes.io/pvc-protection` finalizer (their CSI mounts keep the PVC alive until the pod releases the volume), which can stall the migration for hours. Either wait for them to drain, or — if losing in-flight work is acceptable — `kubectl delete jobs -n <ns> --all` before `helm uninstall`. We missed this during the 2026-04-27 `tenant-d-prod` migration; 9 customer training Jobs were live and we had to delete them mid-migration.
+8. **Release last written by chart 1.9.180 or later?** If not, stop: the current chart refuses the install after the uninstall ([pre-flight check 1](#1-was-the-release-last-written-by-chart-19180-or-later)).
 
-Only proceed to `helm uninstall` when 1 **or** 2+3+4 is satisfied, and 5+6+7 are verified.
+Only proceed to `helm uninstall` when 1 **or** 2+3+4 is satisfied, and 5+6+7+8 are verified.
 
 ---
 
 ## Case studies
 
-Two real migrations on the prod EKS cluster, both `eks-1.0.x` → `client-1.x`. Both ran the wrong protection trick first; both recovered via Option C. The pattern of failure has now bitten us twice on different live-resource-modification approaches; assume the next variant of "I'll just modify the live resource and helm will respect it" will also fail.
+Two real migrations on the prod EKS cluster, both `eks-1.0.x` → `client-1.x`. Both ran the wrong protection trick first; both recovered via Option C. **Do not repeat that recovery with the current chart:** the target charts here, 1.0.3 and 1.1.0, did not yet refuse a release older than 1.9.180, and the current one does. The pattern of failure has now bitten us twice on different live-resource-modification approaches; assume the next variant of "I'll just modify the live resource and helm will respect it" will also fail.
 
 ### 2026-04-22 — `tracebloc-templates` (`eks-1.0.1` → `client-1.0.3`)
 
@@ -223,7 +252,7 @@ Two real migrations on the prod EKS cluster, both `eks-1.0.x` → `client-1.x`. 
 
 The new unified `client` chart DOES template `helm.sh/resource-policy: keep` on all three PVCs (`client-pvc`, `client-logs-pvc`, `mysql-pvc`). Confirmed on 2026-04-22 by uninstalling the `tb-client-test` release — Helm correctly reported the 3 PVCs + namespace as kept.
 
-For migrations **away from** a release of this chart, Option A/B/C still apply if the destination chart uses different resource names. For migrations **between** versions of this chart, the keep annotation is already in the stored manifest, so no PVC is at risk — but a regular `helm upgrade` is **not unconditionally** safe: it aborts — leaving a partial, mixed state that reads as failure — when a non-Helm field manager owns a field the chart renders. See [§ `helm upgrade` aborts with a server-side apply conflict](#helm-upgrade-aborts-with-a-server-side-apply-conflict).
+For migrations **away from** a release of this chart, Option A or C still applies if the destination chart uses different resource names. For migrations **between** versions of this chart, the keep annotation is already in the stored manifest, so no PVC is at risk — but a regular `helm upgrade` is **not unconditionally** safe: it aborts — leaving a partial, mixed state that reads as failure — when a non-Helm field manager owns a field the chart renders. See [§ `helm upgrade` aborts with a server-side apply conflict](#helm-upgrade-aborts-with-a-server-side-apply-conflict).
 
 ---
 

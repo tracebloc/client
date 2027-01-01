@@ -70,8 +70,8 @@ _native_k3s_fw_tool() {
   case "$(_native_k3s_fw_pick)" in
     nft) echo nft ;;
     iptables) echo iptables ;;
-    v4-only) error "ip6tables is missing, so the k3s API (6443) and the kubelet (10250) cannot be kept off IPv6. Install nftables (apt-get install nftables / dnf install nftables) and re-run." ;;
-    *) error "Neither nft nor iptables is installed, so nothing can keep the k3s API (6443) and the kubelet (10250) off the network. Install nftables (apt-get install nftables / dnf install nftables) and re-run." ;;
+    v4-only) error "ip6tables is missing, so the k3s API (6443) and the kubelet (10250) cannot be kept off IPv6. Install nftables (apt-get update && apt-get install nftables / dnf install nftables) and re-run." ;;
+    *) error "Neither nft nor iptables is installed, so nothing can keep the k3s API (6443) and the kubelet (10250) off the network. Install nftables (apt-get update && apt-get install nftables / dnf install nftables) and re-run." ;;
   esac
 }
 

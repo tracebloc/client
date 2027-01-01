@@ -5,20 +5,29 @@
 #  (tb_minutes_or). Sourced by install-k8s.sh.
 # =============================================================================
 
-# _bounded SECONDS CMD… — run CMD with a deadline, so a wedged external call can't
-# hang a headless install (installer rule: every kubectl/helm/systemctl probe must be
-# bounded). Returns CMD's exit status, or 124 when the deadline fired. Output is
-# NOT redirected — the caller decides — and stdin reaches CMD.
+# _bounded SECONDS CMD… — run CMD with a deadline (installer rule: every kubectl/helm/
+# systemctl probe is bounded). Returns CMD's exit status, or 124 when the deadline fired.
+# Output is NOT redirected — the caller decides — and stdin reaches CMD.
 #
-# timeout(1)/gtimeout(1) when either is present: they signal the whole process
-# group. Neither ships on a stock Mac, and the bare call this used to fall back to
-# was no bound at all there, so without them the deadline
+# timeout(1)/gtimeout(1) when either is present: they signal the whole process group,
+# TERM, then KILL 2s later. Neither ships on a stock Mac: without them the deadline
 # comes from _tb_bounded_bg, the background-PID mechanism _bounded_capture uses.
 _bounded() {
   local t="$1"; shift
-  if   has timeout;  then timeout  "$t" "$@"
-  elif has gtimeout; then gtimeout "$t" "$@"
+  if   has timeout;  then _tb_timeout "$t" timeout  -k 2 "$t" "$@"
+  elif has gtimeout; then _tb_timeout "$t" gtimeout -k 2 "$t" "$@"
   else _tb_bounded_bg "$t" "$@"; fi
+}
+
+# _tb_timeout SECONDS TIMEOUT-CMD… — run a `timeout -k` call and return 124 for every
+# fired deadline. timeout(1) answers 137 when it had to KILL, as does a CMD something
+# else killed: only one past SECONDS is the deadline's. That KILL ends timeout itself,
+# and bash prints "Killed" on its own stderr, silenced here; CMD keeps the caller's (fd 8).
+_tb_timeout() {
+  local t="${1%%[!0-9]*}" rc=0 t0=$SECONDS; shift
+  { "$@" 2>&8 8>&-; } 8>&2 2>/dev/null || rc=$?
+  if [ "$rc" -eq 137 ] && [ $(( SECONDS - t0 )) -gt "${t:-0}" ]; then rc=124; fi
+  return "$rc"
 }
 
 # _tb_bounded_bg SECONDS CMD… — the deadline with no coreutils: run CMD in the
@@ -133,20 +142,11 @@ _tb_bounded_wait() {
 # deadline fired. THREE OUTCOMES, all distinguishable by the caller: 0 (answered),
 # 124 (did not answer in time), anything else (CMD's own failure).
 #
-# WHY IT EXISTS ALONGSIDE _bounded. `_bounded` leaves the output where
-# the caller put it; this one captures it to a FILE, and uses the background-PID
-# deadline (_tb_bounded_bg) on every host, coreutils or not, so a capture behaves
-# the same everywhere.
-#
-# The --diagnose bundle is a read whose output is the point, and the one where the
-# cost is the whole artifact rather than a stall: every read in it goes into a `{ … } > file`
-# group, so ONE call that never returns means no file at all, from the one run
-# collected BECAUSE the machine is already broken. A liveness gate passing in 5s
-# does not make a slower read of the same daemon safe: more work, a different
-# budget.
-#
-# The mechanism is _tb_bounded_bg's: the same background-PID + kill as spin,
-# no coreutils, TERM first and then KILL, so a well-behaved child can clean up.
+# `_bounded` leaves the output where the caller put it; this one captures it to a FILE,
+# under the background-PID deadline (_tb_bounded_bg) on every host, coreutils or not.
+# Every read of the --diagnose bundle goes into a `{ … } > file` group, so ONE call that
+# never returns means no file at all, from the one run collected BECAUSE the machine is
+# already broken. A liveness gate passing in 5s does not make a slower read safe.
 _bounded_capture() {
   local secs="$1" out="$2"; shift 2
   : > "$out" 2>/dev/null || return 2      # cannot capture => "could not tell", not "empty"
@@ -157,16 +157,16 @@ _bounded_capture() {
 
 # _bounded_root SECONDS CMD… — like _bounded, but for a command that runs as root.
 # `_bounded` execs `timeout`, a BINARY, which resolves `sudo` from PATH and so
-# bypasses the root-aware `sudo()` shadow below — and as root (the normal
+# bypasses the root-aware `sudo()` shadow in root.sh — and as root (the normal
 # `--prepare-host` path, where a least-privilege install often has no sudo binary at all)
 # `timeout sudo CMD` then fails to find sudo and the caller misreads a live daemon
 # as dead. So the bound goes INSIDE the executor: `tb_root timeout
-# SECS CMD` runs bare as root and through the real sudo otherwise, and under
+# -k 2 SECS CMD` runs bare as root and through the real sudo otherwise, and under
 # --print a read stays a read (`timeout` is on _tb_root_reads' list).
 _bounded_root() {
   local t="$1"; shift
-  if   has timeout;  then tb_root timeout  "$t" "$@"
-  elif has gtimeout; then tb_root gtimeout "$t" "$@"
+  if   has timeout;  then _tb_timeout "$t" tb_root timeout  -k 2 "$t" "$@"
+  elif has gtimeout; then _tb_timeout "$t" tb_root gtimeout -k 2 "$t" "$@"
   else tb_root_bounded "$t" "$@"; fi   # a binary under the deadline, never the tb_root function (a killed subshell leaves CMD running)
 }
 

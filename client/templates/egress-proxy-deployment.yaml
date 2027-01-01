@@ -32,6 +32,9 @@ spec:
         app: egress-proxy
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/egress-proxy-configmap.yaml") . | sha256sum }}
+        {{- with include "tracebloc.proxyLoginAnnotation" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -75,6 +78,12 @@ spec:
               mountPath: /etc/squid/squid.conf
               subPath: squid.conf
               readOnly: true
+            {{- if include "tracebloc.proxyUrlHasLogin" . }}
+            # squid.conf includes the corporate proxy's cache_peer line from here.
+            - name: proxy-login
+              mountPath: /etc/squid/proxy-login
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             - name: var-run
@@ -83,6 +92,14 @@ spec:
         - name: squid-config
           configMap:
             name: {{ include "tracebloc.fullname" . }}-egress-proxy
+        {{- if include "tracebloc.proxyUrlHasLogin" . }}
+        - name: proxy-login
+          secret:
+            secretName: {{ include "tracebloc.proxySecretName" . }}
+            items:
+              - key: squid-peer.conf
+                path: squid-peer.conf
+        {{- end }}
         - name: tmp
           emptyDir: {}
         - name: var-run

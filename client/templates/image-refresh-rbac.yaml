@@ -18,10 +18,8 @@ metadata:
   beyond them is `list` on pods, rendered while imageRefresh.deferWhileTraining
   is on: the training gate (tracebloc.trainingGateSh) lists the training pods
   before a re-image. No other resources, no cluster scope. A compromise of this
-  Pod is bounded to re-imaging and annotating those two Deployments, and to
-  reading the pods of this namespace.
-
-  The egress gate is a Deployment in the SAME namespace, covered below.
+  Pod is bounded to patching those two Deployments (any field of them, not only
+  the image), and to reading the Deployments and pods of this namespace.
 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -32,15 +30,22 @@ metadata:
     {{- include "tracebloc.labels" . | nindent 4 }}
     app.kubernetes.io/component: image-refresh
 rules:
-  # `kubectl set image` + `kubectl annotate` are both patches on the
-  # deployment. `rollout status` uses a ListWatch on the deployment
-  # to wait for completion; a ListWatch reflector needs BOTH `list`
-  # (initial sync) and `watch` (incremental updates). Missing either
+  # `kubectl set image` + `kubectl annotate` are both a get and a patch of one
+  # named Deployment. The names are the ones jobs-manager-deployment.yaml and
+  # egress-gate-deployment.yaml render, and the ones the CronJob's env carries.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: [{{ printf "%s-jobs-manager" (include "tracebloc.fullname" .) | quote }}, {{ include "tracebloc.egressGateName" . | quote }}]
+    verbs: ["get", "patch"]
+  # Read-only, on every Deployment of this namespace: a `resourceNames` here
+  # would refuse an unfiltered list. `rollout status` uses a ListWatch
+  # on the deployment to wait for completion; a ListWatch reflector needs BOTH
+  # `list` (initial sync) and `watch` (incremental updates). Missing either
   # one drops the call into a 403 retry loop until --timeout fires
   # (kubectl#580), marking every successful refresh as a failed Job.
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["get", "list", "patch", "watch"]
+    verbs: ["list", "watch"]
   {{- if dig "deferWhileTraining" "enabled" true (.Values.imageRefresh | default dict) }}
   - apiGroups: [""]
     resources: ["pods"]

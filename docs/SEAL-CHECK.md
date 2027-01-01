@@ -100,23 +100,28 @@ these):
 |---|---|---|---|---|
 | `egress-enforcement` | `egress-enforcement-check.yaml` | The CNI actually blocks a training-labelled pod's direct egress to `enforcementProbeHost:443` — i.e. the §8.2 lockdown is *enforced*, not just declared. **Probe host must accept TCP :443** — see [Probe-host false pass](#probe-host-false-pass) | `networkPolicy.training.enabled` and `allowExternalHttps=false` and `enforcementProbeHost` non-empty | `networkPolicy.training.enforcementProbeHost: ""` |
 | `backend-reachability` | `egress-reachability-check.yaml` | A normal (non-training) pod completes an HTTPS round trip to the tracebloc backend API — the required-egress complement (no backend egress ⇒ experiments sit Pending) | `egressReachabilityCheck.enabled` (default on) | `egressReachabilityCheck.enabled: false` |
-| `storage-assertions` | `storage-assertions-check.yaml` | Release storage matches the declared storage model (below) | `sealCheck.storageAssertions.enabled` (default on) | `sealCheck.storageAssertions.enabled: false` |
+| `storage-assertions` | `storage-assertions-check.yaml` | The data, logs and MySQL claims match the declared storage model (below) | `sealCheck.storageAssertions.enabled` (default on) | `sealCheck.storageAssertions.enabled: false` |
 
 ### storage-assertions in detail
 
+It covers three claims: `client-pvc`, `client-logs-pvc` and `mysql-pvc` (plus
+the claim `mysqlClaimName` names, where it is set). It does **not** check the
+release's other claims: `<release>-egress-record`, `training-resume-pvc` (paused
+runs' model weights) and `artifact-cache-pvc` (off by default). Check those with
+`kubectl get pvc`.
+
 Three sub-checks, reported line-by-line in the Job log:
 
-1. **pvc-bound** — every release PVC (`client-pvc`, `client-logs-pvc`,
-   `mysql-pvc`) exists and is `Bound`. Waits up to
+1. **pvc-bound** — each covered claim exists and is `Bound`. Waits up to
    `sealCheck.storageAssertions.timeoutSeconds` (default 120) first:
    `WaitForFirstConsumer` classes bind only when the consuming pod
    schedules, and fresh installs may still be pulling images.
-2. **pvc-storageclass** — every release PVC is on the release's expected
+2. **pvc-storageclass** — each covered claim is on the release's expected
    StorageClass (`<release>-storage-class` when the chart creates it,
    `storageClass.name` otherwise). A claim satisfied by some other class is
    storage the chart does not manage.
 3. **pv-hostpath** — *dynamic-PVC mode only* (`hostPath.enabled=false`): no
-   release PVC is backed by a hostPath PersistentVolume on an unmanaged host
+   covered claim is backed by a hostPath PersistentVolume on an unmanaged host
    tree. This catches the stranding scenario: a leftover
    chart hostPath PV from an older bare-metal install still carries a
    `claimRef` for our fixed PVC names and **captures the claim even in
@@ -169,7 +174,7 @@ on the live cluster when the corresponding check runs.*
 
 | Guarantee | EKS | AKS | OpenShift | bare metal |
 |---|---|---|---|---|
-| Training egress blocked (NetworkPolicy) | **Verified** — the dev/staging/prod tracebloc template fleets are sealed and `egress-enforcement`-probe-verified (2026-09-08; see [EKS fleet enforcement](#eks-fleet-enforcement--dev--staging--prod-client-runtime199) below). The VPC CNI netpol agent enforces egress on `tracebloc-clients-prod` (v1.1.6, hosting the staging + prod fleets), as it did on the retired dev cluster `tb-client-dev-templates` (v1.2.7), `--enable-network-policy=true`, mode `standard`. Deny-by-default is the chart default as of 1.9.96. Other EKS CNIs (Calico / Cilium) — **verified** by `egress-enforcement` (renders by default as of 1.9.96; opt-out with `allowExternalHttps=true`) | Conditional on CNI (Azure NPM / Calico) — **verified** by `egress-enforcement` (renders by default as of 1.9.96; opt-out with `allowExternalHttps=true`) | OVN-Kubernetes enforces by default — still **verified** by `egress-enforcement` | Conditional on CNI (Flannel alone does not enforce) — **verified** by `egress-enforcement` |
+| Training egress blocked (NetworkPolicy) | **Verified** — the dev/staging/prod tracebloc template fleets are sealed and `egress-enforcement`-probe-verified (2026-09-08; see [EKS fleet enforcement](#eks-fleet-enforcement--dev--staging--prod) below). The VPC CNI netpol agent enforces egress on the shared staging + prod cluster (v1.1.6), as it did on the retired dev cluster (v1.2.7), `--enable-network-policy=true`, mode `standard`. Deny-by-default is the chart default as of 1.9.96. Other EKS CNIs (Calico / Cilium) — **verified** by `egress-enforcement` (renders by default as of 1.9.96; opt-out with `allowExternalHttps=true`) | Conditional on CNI (Azure NPM / Calico) — **verified** by `egress-enforcement` (renders by default as of 1.9.96; opt-out with `allowExternalHttps=true`) | OVN-Kubernetes enforces by default — still **verified** by `egress-enforcement` | Conditional on CNI (Flannel alone does not enforce) — **verified** by `egress-enforcement` |
 | Backend reachability (required egress) | **Verified** | **Verified** | **Verified** | **Verified** |
 | Storage on the declared class, bound | **Verified** | **Verified** | **Verified** (PV scan degraded if `clusterScope=false`) | **Verified** |
 | No unmanaged hostPath backing (dynamic mode) | **Verified** | **Verified** | **Verified** with `clusterScope=true`; partial (name check + explicit WARNING) otherwise | n/a — hostPath *is* the declared model (SKIP) |
@@ -262,9 +267,9 @@ verified on k3d only — see the history note at the top of this section.
 
 | Fleet | Cluster / namespace | Sealed (netpol) | Probe (direct :443) | Real run |
 |---|---|---|---|---|
-| dev (**retired**: its cluster has since been deleted; this row is the 2026-09-08 record) | `tb-client-dev-templates` / `tracebloc-templates` | ✅ no direct `0.0.0.0/0:443` | BLOCKED after ~≤16 s; HF 403 via squid | `image_classification` → COMPLETED |
-| staging | `tracebloc-clients-prod` / `tracebloc-templates-stg` | ✅ | BLOCKED; HF 403 via squid | `image_classification` → COMPLETED |
-| prod | `tracebloc-clients-prod` / `tracebloc-templates-prod` | ✅ | BLOCKED; HF 403 via squid | `image_classification` → COMPLETED |
+| dev (**retired**: its cluster has since been deleted; this row is the 2026-09-08 record) | dev cluster / `tracebloc-templates` | ✅ no direct `0.0.0.0/0:443` | BLOCKED after ~≤16 s; HF 403 via squid | `image_classification` → COMPLETED |
+| staging | shared staging + prod cluster / `tracebloc-templates-stg` | ✅ | BLOCKED; HF 403 via squid | `image_classification` → COMPLETED |
+| prod | shared staging + prod cluster / `tracebloc-templates-prod` | ✅ | BLOCKED; HF 403 via squid | `image_classification` → COMPLETED |
 
 On each fleet the rendered training NetworkPolicy allows egress only to DNS +
 mysql(3306) + requests-proxy(8888) + egress-proxy(3128). A training-labelled
@@ -281,12 +286,12 @@ substrate verification record.
 
 **Substrate (read-only inspection; the enforcement rests on this):**
 
-- dev cluster `tb-client-dev-templates` (retired and since deleted): `kube-system/aws-node` ran
+- dev cluster (retired and since deleted): `kube-system/aws-node` ran
   `amazon-k8s-cni:v1.20.5-eksbuild.1` +
   `aws-network-policy-agent:v1.2.7-eksbuild.2`, `--enable-network-policy=true`,
   `NETWORK_POLICY_ENFORCING_MODE=standard`.
-- prod cluster `tracebloc-clients-prod` (hosts **both** the staging and prod
-  template fleets, in separate namespaces): `aws-network-policy-agent:v1.1.6-eksbuild.1`,
+- shared staging + prod cluster (one cluster, the two template fleets in
+  separate namespaces): `aws-network-policy-agent:v1.1.6-eksbuild.1`,
   `--enable-network-policy=true`, standard mode — the probe confirms the older
   agent enforces egress just the same.
 
@@ -448,7 +453,7 @@ never treated as a pass.
   lockdown engaged, positive control (its curl image imported into k3s's own
   containerd first), then the probe via `helm test --filter`.
   Zero secrets, so it runs everywhere.
-- **`storage-assertions`, live on every PR** — storage-assertions-k3s.yaml's
+- **`storage-assertions`, live on every PR into `develop` and every push to it** — storage-assertions-k3s.yaml's
   `storage-assertions-e2e-k3s` job, `Storage-assertions (k3s)`
   (`scripts/tests/e2e-storage-assertions.sh`). Same native k3s, public images
   and placeholder credentials, so zero secrets and no backend; it runs only

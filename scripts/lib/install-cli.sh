@@ -53,7 +53,7 @@ TRACEBLOC_CLI_BIN=""
 # 1 once this run's device sign-in signed the CLI in (provision_client), so the CLI's
 # account is the one that owns the client this run connects. Set here, not inherited:
 # only this run's sign-in vouches for that (setup_example_use_case reads it).
-TB_CLI_SIGNED_IN=""
+TRACEBLOC_CLI_SIGNED_IN=""
 
 # _cli_at_system_dir PATH → true if the CLI lives in a SYSTEM location that's
 # unconditionally on the user's shell PATH (so the summary CTA may say "run it
@@ -559,7 +559,7 @@ setup_example_use_case() {
   fi
   # Only a CLI this run signed in is signed in to the account that owns this client;
   # credentials supplied up front sign nothing in.
-  if [[ "${TB_CLI_SIGNED_IN:-}" != 1 ]]; then
+  if [[ "${TRACEBLOC_CLI_SIGNED_IN:-}" != 1 ]]; then
     log "Example use case: not set up, as this run did not sign the tracebloc CLI in."
     return 0
   fi
