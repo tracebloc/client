@@ -355,8 +355,8 @@ _sanitize_credential() {
   printf '%s' "$clean"
 }
 
-# Sanitize workspace name to comply with DNS-1123 (lowercase, alphanumeric + hyphens),
-# 53 characters at most: it names the Helm release too (provision.sh's _NAME_MAX).
+# Sanitize workspace name to DNS-1123, 53 characters at most: Helm's limit on the release it
+# names too. Installed clients' names pass here, so never a new name's 37 (_NAME_MAX).
 _sanitize_workspace_name() {
   local input="$1"
   local sanitized

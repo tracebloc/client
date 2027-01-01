@@ -44,7 +44,7 @@ sudo() {
 #    tb_root_n CMD...        as root, never asking (the install record's root copy);
 #    tb_root_as USER CMD...  as USER, never asking (the named user's own record).
 #  They are the one place `prepare-host --print` lists its plan from, so the plan
-#  cannot drift from the run (CLAUDE.md rule 9). --print sets TRACEBLOC_ROOT_PLAN to a
+#  cannot drift from the run. --print sets TRACEBLOC_ROOT_PLAN to a
 #  file: a command that changes the host is appended to it and NOT run, and a read
 #  (_tb_root_reads) runs as this user, never through sudo, so the plan follows
 #  what the run would find. Without TRACEBLOC_ROOT_PLAN each runs exactly what the code

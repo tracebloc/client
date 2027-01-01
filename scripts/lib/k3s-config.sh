@@ -89,6 +89,25 @@ _tb_untraced__native_k3s_pin_token() {
   rm -f "$tmp"
 }
 
+# _native_k3s_encrypt_secrets -- secrets encryption for a new k3s, and for one that has
+# its key, which cannot read its own Secrets without the setting; any other is left as it
+# is. A drop-in: an older installer renders config.yaml whole and would drop a key there.
+_native_k3s_encrypt_secrets() {
+  local file="${TB_K3S_CONFIG_PATH}.d/tracebloc-secrets-encryption.yaml" rc=0
+  # --print reads as this user, who cannot see k3s's data: config.yaml says k3s is here.
+  if tb_root_planning && tb_root test -e "$TB_K3S_CONFIG_PATH"; then return 0; fi
+  _native_k3s_node_exists "$TB_K3S_CONFIG_PATH" || rc=$?
+  case "$rc" in
+    0) tb_root test -s "${TB_K3S_DATA_PATH}/server/cred/encryption-config.json" || return 0 ;;
+    1) ;;
+    *) error "native k3s: sudo did not run, so this run cannot tell whether k3s already has data. Re-run the installer; it asks for the password once, at the start." ;;
+  esac
+  tb_root install -d -m 0755 "${file%/*}" || return 1
+  _native_k3s_install_file 0644 "$file" \
+    $'# Written by the tracebloc installer. Keep it: without it, k3s cannot read its own Secrets.\nsecrets-encryption: true' || return 1
+  tb_record_write file k3s-secrets-encryption "$file"
+}
+
 # ── The filesystem under k3s's data ─────────────────────────
 #
 # The pin above closes the torn token on every native host, whatever the filesystem
@@ -169,7 +188,7 @@ _native_k3s_data_fs() {
 #   drop-in 0644 (the e2e readback reads it unprivileged); and, when CA_FILE is
 #   given, the CA 0644 and registries.yaml 0600. The join token is pinned first
 #   (_native_k3s_pin_token, 0600), so config.yaml never names a file that is not
-#   there.
+#   there. A new k3s gets its secrets encryption here too (_native_k3s_encrypt_secrets).
 #
 # The group is the prepared group on a prepared host (1.1g), and otherwise granted
 # only when it is private (_native_k3s_kubeconfig_grant). config.yaml holds no
@@ -187,6 +206,7 @@ _native_k3s_write_config() {
   tb_root install -d -m 0755 /etc/rancher || return 1
   tb_root install -d -m 0755 "$TB_K3S_ETC_DIR" || return 1
   _native_k3s_pin_token
+  _native_k3s_encrypt_secrets || return 1
   if [[ -n "$kgroup" ]]; then
     _native_k3s_install_file 0640 "$TB_K3S_CONFIG_PATH" "$cfg" "$kgroup" || return 1
   else

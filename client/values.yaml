@@ -735,7 +735,8 @@ egressReachabilityCheck:
 #   tracebloc.io/seal-check-name: <check>
 # Checks today: egress-enforcement (config under networkPolicy.training),
 # backend-reachability (config under egressReachabilityCheck), and
-# storage-assertions (config below). Run with `helm test <release> --logs`.
+# storage-assertions (config below). Run with `helm test <release>`: the exit
+# status is the verdict.
 # Philosophy: a guarantee that cannot be verified is reported UNSEALED — a
 # check fails loudly rather than silently claiming sealed. Disabling a check
 # is an explicit, values-visible declaration, never a runtime fallback.
@@ -1165,14 +1166,16 @@ telemetryCollector:
     - tracebloc-resource-monitor
 
   # The run's identity, stamped on EVERY record the Collector ships, as
-  # `tracebloc.edge.id` and `tracebloc.tenant.account_id`. The installer sets both
-  # after login: the numeric edge id of the dashboard's client row and the account's
+  # `tracebloc.edge.id`, `tracebloc.edge.key` and `tracebloc.tenant.account_id`. The
+  # installer sets them after login: the numeric edge id of the dashboard's client row,
+  # the same environment's key as `tracebloc client list` shows it, and the account's
   # key (an older CLI's account id when it prints no key). They are NOT `clientId`, which is the edge's username and a different
   # string. A value left empty stamps nothing, so an older installer renders no
   # identity rather than a wrong one. Pass them as strings (`--set-string`): a
   # large number given as a bare integer renders in scientific notation.
   identity:
     edgeId: ""
+    edgeKey: ""
     accountId: ""
 
   # The account's answer to usage reporting. No usage event the Collector sends is

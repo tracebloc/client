@@ -8,13 +8,23 @@ cluster — not just declared in values.
 One command runs the whole suite:
 
 ```bash
-helm test <release> -n <namespace> --logs
+helm test <release> -n <namespace>
 ```
 
-`helm test` exits non-zero if any check fails — that exit status is the
-aggregated verdict today. Per-check detail is in each Job's log
-(`OK` / `FAIL` / `SKIP` / `WARNING` lines, ending in a
-`SEAL-CHECK RESULT:` line). Run a single check by its **literal Job name**
+The exit status is the verdict: zero means every check passed, non-zero means
+one failed. Helm stops at the first check that fails and prints its Job name
+with `Phase: Failed`. Read the reason within two minutes, before the Job is
+cleaned up:
+
+```bash
+kubectl logs -n <namespace> job/<job-name>
+```
+
+A check that passes is deleted straight away, so it leaves no log to read. Do
+not add `--logs`: these checks are Jobs, and depending on its version Helm
+either reports an error even when every check passed, or prints no log.
+
+Run a single check by its **literal Job name**
 (⚠️ not derivable from the check name — backend-reachability's Job is named
 `egress-reachability`, and `helm test --filter` matching zero hooks runs
 nothing and exits 0, a silent pass):
@@ -234,19 +244,24 @@ helm get values "$RELEASE" -n "$NS" --all | grep allowExternalHttps
 # 2. Run the probe (a training-labelled pod tries a direct TCP connect to
 #    1.1.1.1:443 and must be BLOCKED; it retries up to 60s to cover CNIs
 #    that program per-pod policy after a brief reconcile):
-helm test "$RELEASE" -n "$NS" --logs \
+helm test "$RELEASE" -n "$NS" \
   --filter name="$RELEASE"-egress-enforcement-check
 
-# 3. Interpret:
-#    "OK  egress lockdown verified …"        → the k3s-embedded controller
-#      enforces egress NetworkPolicy on this cluster. Sealed for this
-#      guarantee (record the run: k3s version, date).
+# 3. Interpret. The exit status is the verdict.
+#    It passes → the k3s-embedded controller enforces egress NetworkPolicy on
+#      this cluster. Sealed for this guarantee (record the run: k3s version,
+#      date).
+#    It fails  → not sealed. Read the reason within two minutes, before the
+#      check is cleaned up:
+#        kubectl logs -n "$NS" job/"$RELEASE"-egress-enforcement-check
 #    "WARNING  EGRESS LOCKDOWN NOT ENFORCED" → k3s did NOT block the
 #      connect. The environment is UNSEALED for the egress guarantee;
 #      the lockdown must not be relied on locally until this is fixed.
 #    "WARNING  … INCONCLUSIVE"               → probe host unresolvable;
 #      fix DNS / probe host and re-run. Inconclusive fails the test —
 #      unverified is never reported sealed.
+#    Any other ending, or no log             → the check could not tell.
+#      Run it again.
 ```
 
 The *full-chart* probe run (steps 1–3 above, against a deployed release) is
@@ -395,17 +410,22 @@ helm upgrade "$RELEASE" tracebloc/client -n "$NS" --reset-then-reuse-values \
   --set networkPolicy.training.allowExternalHttps=false
 
 # 4. VERIFY — the egress-enforcement check renders only now.
-helm test "$RELEASE" -n "$NS" --logs \
+helm test "$RELEASE" -n "$NS" \
   --filter name="$RELEASE"-egress-enforcement-check
+#    If it fails, read the reason within two minutes, before the check is
+#    cleaned up:
+#      kubectl logs -n "$NS" job/"$RELEASE"-egress-enforcement-check
 
 # 5. Run one real training experiment end to end through the gateway.
 ```
 
-**Interpreting step 4** — same three outcomes as the local runbook:
-`OK  egress lockdown verified …` → sealed for **G2** on this fleet (record the
-run). `WARNING  EGRESS LOCKDOWN NOT ENFORCED` → the CNI is not enforcing;
+**Interpreting step 4** — the exit status is the verdict, as in the local
+runbook. `helm test` passes → sealed for **G2** on this fleet (record the run).
+It fails → not sealed, and the log says why:
+`WARNING  EGRESS LOCKDOWN NOT ENFORCED` → the CNI is not enforcing;
 **roll back** (below). `WARNING  … INCONCLUSIVE` → the probe host did not
-resolve; unverified is never reported sealed, so this fails too.
+resolve; unverified is never reported sealed, so this fails too. Any other
+ending, or no log → the check could not tell; run it again.
 
 **Rollback** (from any step, including a failed step 4 or a bad experiment in
 step 5). It restores an earlier opt-out and nothing else, so it runs only where

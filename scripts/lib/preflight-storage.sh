@@ -23,7 +23,7 @@ _pf_disk() {
 }
 
 # On macOS, native k3s runs in a VM on Apple's runtime (slim client 2.1), and all it
-# writes lands under the runtime's app root (mac-container.sh's _mac_ct_app_root): the
+# writes lands under the runtime's app root (_mac_ct_app_root): the
 # images, the kernel, and the node's volume, a sparse image that takes only what is
 # written. That is one disk, graded against the same floors as Linux's
 # (PF_MIN_DISK_GB, PF_WARN_DISK_GB). It does not exist before the install, so it is

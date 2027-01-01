@@ -3,8 +3,8 @@
 #  side. This is the PowerShell peer of scripts/install.sh; the two implement
 #  the SAME supply-chain guarantee:
 #
-#    1. Fetch every sub-script from an IMMUTABLE release tag (never a mutable
-#       branch), so a moved ref can't change what runs as Administrator.
+#    1. Fetch every sub-script from one release tag, never a mutable branch. What is
+#       trusted is the manifest signed for that tag (2, 3), not where it came from.
 #    2. Verify each fetched sub-script against a signed manifest (sha256) before
 #       it runs.
 #    3. Anchor the manifest's authenticity with a cosign keyless signature (the
@@ -284,6 +284,10 @@ function Get-DownloadArgs {
   return $a
 }
 
+# TEXT without a proxy's login: on each line, all from the first :// (or quote) to the last @
+# goes, since a password may hold a raw / or @.
+function Hide-ProxyLogin([string]$Text) { return ($Text -replace '(["'']?[a-z][a-z0-9+.-]*://|["''])[^\r\n]*@', '$1') }
+
 # Fetch $Url to $Dest on the schedule above; $true = fetched, $false = not. Never
 # throws. Leaves the last outcome in $script:FetchStatus (the HTTP code, or 'none'
 # for no answer), $script:FetchTries, $script:FetchWaited (seconds slept),
@@ -322,7 +326,7 @@ function Invoke-DownloadOnSchedule {
     } catch {
       # PS 5.1 (WebException) and 7 (HttpResponseException) both carry the
       # response's StatusCode; a network error carries no response at all.
-      $script:FetchError = "$_"
+      $script:FetchError = Hide-ProxyLogin "$_"
       $code = 0
       try { $code = [int]$_.Exception.Response.StatusCode } catch { $code = 0 }
       if ($code -gt 0) { $script:FetchStatus = "$code" } else { $script:FetchStatus = 'none' }
@@ -441,7 +445,7 @@ function Get-OptionalWithTicks {
     [int]$TimeoutMinutes = 30
   )
   try { $dlArgs = Get-DownloadArgs } catch {
-    $script:FetchUrl = $Url; $script:FetchTries = 1; $script:FetchWaited = 0; $script:FetchStatus = 'none'; $script:FetchError = "$_"
+    $script:FetchUrl = $Url; $script:FetchTries = 1; $script:FetchWaited = 0; $script:FetchStatus = 'none'; $script:FetchError = Hide-ProxyLogin "$_"
     Log "Download of $Url failed: $($script:FetchError)"
     return $false
   }
@@ -464,9 +468,9 @@ function Get-OptionalWithTicks {
   # The job's State is the verdict: a request that fails ends it Failed. An error Receive-Job
   # raises says why it failed; after a completed job it is only a log line.
   try { Receive-Job $job -ErrorAction Stop | Out-Null } catch {
-    if (-not $ok) { $script:FetchError = "$_" }
+    if (-not $ok) { $script:FetchError = Hide-ProxyLogin "$_" }
     # The message alone may not name the call that raised it; the id and the stack do.
-    $script:FetchErrorDetail = "$_ | $($_.FullyQualifiedErrorId) | $($_.Exception.GetType().FullName) | $($_.ScriptStackTrace) | $($_.InvocationInfo.PositionMessage)"
+    $script:FetchErrorDetail = Hide-ProxyLogin "$_ | $($_.FullyQualifiedErrorId) | $($_.Exception.GetType().FullName) | $($_.ScriptStackTrace) | $($_.InvocationInfo.PositionMessage)"
     Log "Download job error: $($script:FetchErrorDetail)"
   }
   if (-not $ok -and -not $script:FetchError) { $script:FetchError = "job ended $($job.State)" }
@@ -709,6 +713,7 @@ function Confirm-ManifestSignature {
   param(
     [string]$Manifest,
     [string]$RepoRel,
+    [string]$Ref,
     [string]$TmpDir,
     [bool]$AllowUnverified
   )
@@ -771,9 +776,10 @@ function Confirm-ManifestSignature {
   if ($cosign -eq (Join-Path $TmpDir "cosign.exe")) { $env:TRACEBLOC_COSIGN = $cosign }
 
   # The keyless signing identity: the release workflow's OIDC cert, from the ONE
-  # declaration at the top ($SignerIdRe -- both repo names, exact workflow, tag
-  # ref). SAME pins as install.sh; shared by both verification paths below.
-  $idRe   = $SignerIdRe
+  # declaration at the top ($SignerIdRe -- both repo names, exact workflow),
+  # held to the tag asked for: an older release's signed manifest served as $Ref is
+  # refused. SAME pins as install.sh; shared by both verification paths below.
+  $idRe   = ($SignerIdRe -replace 'v\.\*$', '') + [regex]::Escape($Ref) + '$'
   $issuer = 'https://token.actions.githubusercontent.com'
 
   # OFFLINE Sigstore bundle first: the bundle carries the Rekor inclusion
@@ -1138,7 +1144,7 @@ function Invoke-Bootstrap {
   # tag; and even where a tree IS present on the mirror it tracks only the newest
   # stable publish, so raw-by-tag of an older or pre-release tag would serve
   # another release's bytes and fail the signature check. Release assets are
-  # per-tag and immutable, so they are the correct transport for the sub-script
+  # published per tag, so they are the correct transport for the sub-script
   # content. Every fetched byte is still verified against the signed manifest
   # below, so serving from the release changes the transport, not the integrity
   # guarantee.
@@ -1213,7 +1219,7 @@ function Invoke-Bootstrap {
 
     if ($manifest) {
       Lock-CheckedFile $manifest   # read again after its signature is checked
-      Confirm-ManifestSignature -Manifest $manifest -RepoRel $repoRel -TmpDir $tmpDir -AllowUnverified $allowUnverified
+      Confirm-ManifestSignature -Manifest $manifest -RepoRel $repoRel -Ref $ref -TmpDir $tmpDir -AllowUnverified $allowUnverified
       # The distro path also runs the bash core inside WSL: the authenticated
       # manifest's own list of its scripts, fetched now and checked with the rest.
       # With no manifest there is no list, and install-wsl.ps1 refuses the tree.

@@ -315,18 +315,20 @@ _collector_set_args() {
   info "$_TB_COLLECTOR_OFF_LINE"
 }
 
-# _edge_identity_set_args NS [CLIENT_ID] -- telemetryCollector.identity.edgeId and
-# .accountId (the account's key), and telemetryCollector.usageReporting.answer,
+# _edge_identity_set_args NS [CLIENT_ID] -- telemetryCollector.identity.edgeId, .edgeKey
+# and .accountId (the account's key), and telemetryCollector.usageReporting.answer,
 # each one --set-string pair, into _TB_IDENTITY_ARGS (an array, bash-3.2 safe): the numeric row id
 # of THIS edge in `tracebloc client list --plain`, its first field, on the line that names
 # the edge by `namespace=NS` or by a last field `username=CLIENT_ID`. Never the clientId
 # (that is the edge's username, not its edge id), never a guess: a list that cannot be
 # read (or not answered within TB_CLIENT_LIST_TIMEOUT, 20s), an edge that is not on it, or a
-# first field that is not all digits passes NOTHING,
-# so the chart stamps nothing and a reconcile keeps whatever the release stored. Each
+# first field that is not all digits passes NO edge id,
+# so the chart stamps none and a reconcile keeps whatever the release stored. The edge's
+# key is that line's `key=` field, right before its username, else its first field, where
+# the CLI prints it once no number is served; never passed as the edge id. Each
 # value stands alone: an unread edge id does not hold back the account, nor the reverse.
 _edge_identity_set_args() {
-  local ns="${1:-}" cid="${2:-}" out id="" acct="" kv what=key
+  local ns="${1:-}" cid="${2:-}" out id="" ekey="" acct="" kv what=key
   _TB_IDENTITY_ARGS=()
   command -v tracebloc >/dev/null 2>&1 || return 0
   if [[ -n "$ns" || -n "$cid" ]]; then
@@ -338,13 +340,18 @@ _edge_identity_set_args() {
           if (ENVIRON["TB_NS"] != "" && $i == "namespace=" ENVIRON["TB_NS"]) hit = 1
         }
         if (ENVIRON["TB_CID"] != "" && $NF == "username=" ENVIRON["TB_CID"]) hit = 1
-        if (hit) { n++; first = $1 }
+        if (hit) { n++; first = $1; key = $(NF - 1); if (sub(/^key=/, "", key) == 0) key = first }
       }
-      END { if (n == 1) print first }' <<<"$out")"
+      END { if (n == 1) print first " " key }' <<<"$out")"
+    ekey="${id#* }"; id="${id%% *}"
   fi
   if [[ "$id" =~ ^[0-9]+$ ]]; then
     _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.identity.edgeId=$(_helm_set_string_escape "$id")")
     log "The collector's edge id: ${id}, from the tracebloc client list."
+  fi
+  if [[ "$ekey" =~ ^[A-Za-z0-9_-]{12}$ && ! "$ekey" =~ ^[0-9]+$ ]]; then
+    _TB_IDENTITY_ARGS+=(--set-string "telemetryCollector.identity.edgeKey=$(_helm_set_string_escape "$ekey")")
+    log "The collector's edge key: ${ekey}, from the tracebloc client list."
   fi
   # The account: the one `account_key=` line of `tracebloc auth status --plain`, twelve
   # URL-safe characters, never all digits. Only a CLI that prints no key line (older than

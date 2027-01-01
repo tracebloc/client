@@ -356,6 +356,8 @@ data:
                 account id). NEVER `clientId`:
                 that is the edge's username, a different string from the edge id, and
                 under an edge key it would attribute the record to another edge.
+                `tracebloc.edge.key` is the same edge's public key, its own attribute:
+                a reader of the numeric id must never be handed a key.
 
                 A value that is not set stamps nothing, so a release whose installer
                 does not pass them yet renders no identity rather than a wrong one. The
@@ -365,6 +367,9 @@ data:
               {{- $identity := default (dict) $tc.identity }}
               {{- with $identity.edgeId }}
               - {{ printf "set(attributes[\"tracebloc.edge.id\"], %s)" (toString . | quote) | quote }}
+              {{- end }}
+              {{- with $identity.edgeKey }}
+              - {{ printf "set(attributes[\"tracebloc.edge.key\"], %s)" (toString . | quote) | quote }}
               {{- end }}
               {{- with $identity.accountId }}
               - {{ printf "set(attributes[\"tracebloc.tenant.account_id\"], %s)" (toString . | quote) | quote }}

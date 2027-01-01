@@ -57,7 +57,7 @@ The following parts of the system are treated as trusted and are **not** in scop
 
 > **Delivery integrity is verified, not assumed.** Trusting "the chart artifact"
 > and "the installer scripts" means trusting the bytes that actually reach the
-> box — so the `curl | bash` bootstrap pins to an immutable release tag and
+> box — so the `curl | bash` bootstrap pins to one release tag and
 > verifies every sub-script against a cosign-signed manifest before running the
 > privileged steps (credential mint/write, Helm). See [§4.8](#48-installer-supply-chain-integrity-g8)
 > and [docs/SUPPLY_CHAIN.md](SUPPLY_CHAIN.md). This addresses the
@@ -330,18 +330,25 @@ runs first, as root.
 
 **Mechanism:**
 
-- **Immutable ref.** The bootstrap fetches every sub-script from a pinned release
-  **tag** (content-addressable), never a mutable branch. A branch / non-`vX.Y.Z`
-  ref is refused unless an operator sets `TRACEBLOC_ALLOW_UNVERIFIED=1` (a loud,
-  developer-only escape hatch).
+- **Pinned ref.** The bootstrap fetches every sub-script from one release **tag**,
+  never a mutable branch. A tag and its release assets can still be replaced by
+  whoever can edit the release, so the trust rests on the signed manifest below, not
+  on the tag. A branch / non-`vX.Y.Z` ref is refused unless an operator sets
+  `TRACEBLOC_ALLOW_UNVERIFIED=1` (a loud, developer-only escape hatch).
 - **Signed manifest.** Each sub-script's sha256 is checked against a
   `manifest.sha256` published on the release. A tampered sub-script, or one
   missing from the manifest, **aborts the install before any privileged step**.
 - **Authenticated + fail-closed.** The manifest is verified with a **cosign
-  keyless signature** (same Sigstore chain as the CLI binary). If cosign is
-  absent the bootstrap bootstraps a pinned, checksum-verified cosign; if it can
-  neither find nor bootstrap cosign it **fails closed** rather than degrading to
-  a same-channel checksum.
+  keyless signature** (same Sigstore chain as the CLI binary), whose certificate must
+  name the tag being installed, so an older signed release cannot be served as a newer
+  one. If cosign is absent the bootstrap bootstraps a pinned, checksum-verified cosign;
+  if it can neither find nor bootstrap cosign it **fails closed** rather than degrading
+  to a same-channel checksum.
+- **The chart too.** The installer and the hourly auto-upgrade check the client chart's
+  own signature, then that its `Chart.yaml` gives the name and version asked for.
+- **What is still not checked.** The Helm index is unsigned, so one that hides a newer
+  release goes unnoticed, and the one-line installers do not check the bootstrap's own
+  signature before they run it ([SUPPLY_CHAIN.md §2a](SUPPLY_CHAIN.md#2a-the-bootstraps-are-signed-too)).
 
 **Where implemented:** `scripts/install.sh` (verification), `tooling/gen-manifest.sh`
 (manifest generation), `.github/workflows/release-helm-chart.yaml`
@@ -465,6 +472,28 @@ A Mac whose GPU meets [PREREQUISITES.md § The Mac's GPU](PREREQUISITES.md#the-m
 | A training that will not stop | up to 5 minutes to disappear; then the Mac takes no GPU trainings and suggests a restart | the runner, which holds the next GPU training until the stuck one has gone |
 
 **Known limit: a GPU training can list the Mac's process ids.** macOS's `proc_listallpids` succeeds inside the sandbox. The call names no other process, so no Seatbelt rule covers it. The training learns how many processes are running and their numeric ids, and nothing more: every call that would name one of those processes, read it or reach it is denied, and the sandbox's probes report on every training whether this limit is still open. Accepted for the first release; it is revisited if a macOS release lets a profile deny the call, or if a process id alone ever becomes enough to reach a process.
+
+---
+
+### 5.6 The k3s host: Secrets on disk
+
+On Linux, and in the WSL distro on Windows, the installer sets up k3s on the machine itself. k3s keeps every Kubernetes Secret, the client's credentials among them, in its datastore under `/var/lib/rancher/k3s/server`, readable by root only.
+
+- **A new install encrypts them.** The installer turns on k3s's [secrets encryption](https://docs.k3s.io/security/secrets-encryption) before k3s first starts, with `/etc/rancher/k3s/config.yaml.d/tracebloc-secrets-encryption.yaml`. Keep that file: without it k3s cannot read its own Secrets. Re-running the installer leaves it as it is.
+- **An existing install stays as it is.** An install set up before this keeps its Secrets in plain text in the datastore, and re-running the installer does not change that. Anyone who gets a copy of the disk, a VM image or a backup of `/var/lib/rancher/k3s` can read them. To encrypt them, reinstall, or encrypt the disk.
+- **What it does not cover.** The key is on the same disk, in `/var/lib/rancher/k3s/server/cred/encryption-config.json`. Encryption protects a copy of the datastore alone. It does not protect against root on the machine, or a copy of the whole disk: use disk encryption (LUKS, BitLocker) for that, and treat a backup that holds the `cred` folder as a secret.
+- **The macOS node** (§5.5) does not turn it on. Its datastore is in the node's volume in the user's home folder, which FileVault encrypts when it is on.
+
+Check it with `sudo k3s secrets-encrypt status`.
+
+**Not confirmed: flannel's UDP port.** The installer's firewall closes TCP `6443` and `10250` to other machines. It does not close UDP `8472`, which flannel uses between nodes. Whether another machine on the same network can send packets to pods through it has not been tested. On a network you do not trust, block inbound UDP `8472` on the machine: tracebloc runs one node and needs it from nowhere else.
+
+### 5.7 Windows: the WSL distro
+
+On Windows the installer runs k3s in its own WSL distro, `tracebloc`. WSL is not a security boundary between the distro and the Windows user who runs it, and two of its defaults stay on:
+
+- **Windows interop and drive mounts.** Root in the distro can start Windows programs and can read and write the Windows drives under `/mnt`, with the rights of the Windows user who installed tracebloc. The installer uses interop to read the machine's details. Code that escapes a training pod to the node therefore reaches that user's files, so the training-pod defenses in §4 are what stands between the two. Install with a Windows account that is not an administrator and holds nothing else of value, where that matters.
+- **The machine's trusted root certificates.** The installer copies every root certificate that Windows trusts, the machine's and the user's, into the distro, so that image pulls work behind a proxy that inspects TLS. That includes any root added for local development. Whoever holds the key of such a root can impersonate the registries k3s pulls from. Remove roots you do not need from the Windows certificate stores before installing.
 
 ---
 
@@ -649,7 +678,7 @@ Worth doing on any install whose registry credential is more than a read-only pu
 
 After a fresh install, the following `kubectl` checks confirm each defense layer is in place.
 
-The chart also ships an in-cluster conformance suite — the **seal check** — that automates the enforcement-level verifications as `helm test` hook Jobs (egress-enforcement probe, backend-reachability check, storage assertions), each labelled `tracebloc.io/seal-check` for tooling to enumerate. Run it with `helm test <release> --logs`; a guarantee that cannot be verified fails loudly (unsealed), never silently passes. See [SEAL-CHECK.md](SEAL-CHECK.md) for the contract, coverage, and runbooks.
+The chart also ships an in-cluster conformance suite — the **seal check** — that automates the enforcement-level verifications as `helm test` hook Jobs (egress-enforcement probe, backend-reachability check, storage assertions), each labelled `tracebloc.io/seal-check` for tooling to enumerate. Run it with `helm test <release> -n <ns>`: the exit status is the verdict. A guarantee that cannot be verified fails loudly (unsealed), never silently passes. See [SEAL-CHECK.md](SEAL-CHECK.md) for the contract, coverage, and runbooks.
 
 ### 7.1 Training pod has the workload label
 
@@ -784,10 +813,16 @@ As of chart **1.9.96** the shipped defaults are deny-by-default (`egressProxy.ro
 5. **Verify, do not assume.** The `egress-enforcement` seal check renders exactly when the lockdown is on:
 
    ```bash
-   helm test <release> -n <ns> --logs --filter name=<release>-egress-enforcement-check
+   helm test <release> -n <ns> --filter name=<release>-egress-enforcement-check
    ```
 
-   `OK  egress lockdown verified …` → **G2** holds on this fleet. `WARNING  EGRESS LOCKDOWN NOT ENFORCED` or `INCONCLUSIVE` → treat the fleet as **unsealed** and roll back (below). See [SEAL-CHECK.md](SEAL-CHECK.md) for the contract.
+   The exit status is the verdict. If it passes, **G2** holds on this fleet. If it fails, treat the fleet as **unsealed** and roll back (below). Read the reason within two minutes, before the check is cleaned up:
+
+   ```bash
+   kubectl logs -n <ns> job/<release>-egress-enforcement-check
+   ```
+
+   `WARNING  EGRESS LOCKDOWN NOT ENFORCED` means training pods can reach the internet. `INCONCLUSIVE`, any other ending, or no log means the check could not tell. See [SEAL-CHECK.md](SEAL-CHECK.md) for the contract.
 6. Run one real training experiment end to end through the gateway before declaring the fleet done.
 
 **Rollback (any step, at any time), only where the value recorded before step 1 was `true`:** set `networkPolicy.training.allowExternalHttps: true` again and upgrade. On a fleet that was already at `false` there is nothing to roll back, and setting `true` would open direct internet egress on a sealed edge. After the rollback the external-443 rule returns within a CNI reconcile and training pods reach the internet directly again. Nothing persists, no data migrates, and the gateway can stay deployed and routing. Use `--reset-then-reuse-values` (Helm ≥ 3.14) rather than `--reuse-values`, which would re-apply the stored `false`.
@@ -958,6 +993,7 @@ Cross-reference for reviewers and contributors.
 - **2026-12-11** — §4.1.1: prod's one ingestor pin moves from the `0.12` line to the `0.13` line (`channelTags.prod` and `images.ingestor.prodDigestServiceDb`), so prod edges read a bare-stem `labels.csv` as text. The drift watch keeps moving the pin within the new line.
 - **2026-12-31** — §8.2: the rollback restores an earlier opt-out only. The rollout now records the fleet's own `allowExternalHttps` value first, because setting `true` on a fleet that was already at `false` opens a sealed edge.
 - **2026-12-31** — Corrected statements that did not match the chart: auto-upgrade can gain cluster-admin (§1.2, §3); the Pod Security labels need `namespace.create: true` (§4.7, §6.6, §8.5); which training pods still hold the client's token (§4.1, §8.2); jobs-manager's MySQL root password and the automatic `edgeuser` retirement (§4.1.1, §8.10); the §4.2 policy, now the default render; and the §6.2 manual check, which expected the opposite of the default policy.
+- **2027-01-01** — Added §5.6 and §5.7: a new install on k3s encrypts its Secrets on disk and an existing one stays as it is; the untested UDP `8472`; what the WSL distro shares with Windows (interop, drive mounts, trusted root certificates).
 - **2027-01-01** — §1.2: jobs-manager's pods, Jobs and Secrets are held to its own account by an admission policy.
 
 ---

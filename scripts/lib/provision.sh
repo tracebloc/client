@@ -57,8 +57,8 @@ _create_plan() {
 # _registration_machine_facts — where this machine runs, for `tracebloc client
 # create` to send when it registers the client, so the dashboard can say so before
 # the first heartbeat. The same detection the chart's heartbeat env gets
-# (_detect_machine_kind / _detect_cloud_provider in install-client-helm.sh,
-# _host_os_label in host.sh), into _TB_REG_MACHINE_KIND / _TB_REG_CLOUD_PROVIDER
+# (_detect_machine_kind / _detect_cloud_provider /
+# _host_os_label), into _TB_REG_MACHINE_KIND / _TB_REG_CLOUD_PROVIDER
 # / _TB_REG_HOST_OS. Each is EMPTY when it cannot be read or its detector is not
 # loaded, and the CLI then leaves it out of the registration. Always exits 0: a fact
 # is not worth a registration. On Windows the distro's cluster run reads them here
@@ -99,8 +99,9 @@ _host_machine_name() {
 # slug.Slugify), for ASCII: lowercase, every run of other
 # characters one "-", none at either end, MAX (else _NAME_MAX) at most. A name with letters
 # outside ASCII loses them here; the CLI transliterates them. The namespace is the Helm
-# release's name too, which Helm and the chart (fullnameOverride) stop at 53.
-_NAME_MAX=53
+# release's name too, and 37 is the longest the chart installs whole: it adds suffixes, and
+# a CronJob name holds 52 characters, a Job name 63 (docs/INSTALL.md).
+_NAME_MAX=37
 _name_slug() {
   local s
   s="$(printf '%s' "${1:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9' '-' | LC_ALL=C tr -s '-')"

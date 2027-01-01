@@ -10,10 +10,6 @@ Naming:
                       managed by this chart.
 */ -}}
 
-{{- define "ingestor.fullname" -}}
-{{ .Release.Name }}
-{{- end -}}
-
 {{- define "ingestor.configMapName" -}}
 {{ .Release.Name }}-config
 {{- end -}}

@@ -415,6 +415,14 @@ data:
       exit 1
     }
 
+    # chart_identity TGZ -- the "NAME VERSION" its own Chart.yaml gives; nothing when TGZ
+    # holds no TRACEBLOC_CHART_NAME chart.
+    chart_identity() {
+      tar -xzOf "$1" "$TRACEBLOC_CHART_NAME/Chart.yaml" 2>/dev/null | awk '
+        /^(name|version):/ { v = $2; gsub(/[\042\047\r]/, "", v); f[$1] = v }
+        END { if (NR) print f["name:"], f["version:"] }'
+    }
+
     # chart_check VERSION -- TRACEBLOC_CHART_NAME at VERSION, downloaded and checked against
     # the Sigstore bundle its release attaches beside it (<chart url>.bundle),
     # signed as CHART_SIGNER_RE. The trust keys are the ones this chart ships,
@@ -453,6 +461,10 @@ data:
             --offline "$_cc_tgz"; then
         chart_refused "$1" "${_cc_url##*/} does not verify against ${_cc_url##*/}.bundle as $CHART_SIGNER_RE"
       fi
+      # The index is not signed: an older signed chart listed as $1 verifies too.
+      _cc_is="$(chart_identity "$_cc_tgz")" || _cc_is=""
+      [ "$_cc_is" = "$TRACEBLOC_CHART_NAME $1" ] \
+        || chart_refused "$1" "${_cc_url##*/} holds '${_cc_is:-no $TRACEBLOC_CHART_NAME chart}', not '$TRACEBLOC_CHART_NAME $1'"
       log "chart check: ${_cc_url##*/} is signed by tracebloc's release workflow; upgrading from that file"
       CHECKED_CHART="$_cc_tgz"
     }

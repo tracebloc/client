@@ -570,9 +570,7 @@ _client_helm_training_fit() {
     _TB_COMPUTE_SHOWN="$(_envelope_display "$training_size")"
   fi
   log "Training size: ${training_size} (adjust any time with 'tracebloc resources set')"
-  # The warning belongs HERE, not in the resolver: the resolver's output is
-  # captured with $(...) by _training_resources / _training_provenance, so a warn
-  # emitted there would end up inside the value.
+  # The warning belongs HERE, not in the resolver, which prints nothing.
   if (( ${_TB_TRAINING_UNDERSIZED:-0} == 1 )); then
     warn "This machine is below the size a training wants: ${training_size} is all that is left after the platform's reservation."
     hint "The secure environment will install and run, but trainings may be killed for memory. ~16 GB of RAM is the recommendation for training locally."

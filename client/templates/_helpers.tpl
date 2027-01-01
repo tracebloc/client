@@ -1789,7 +1789,7 @@ check: renders `images.<image>.digest` when it is non-empty AND
 nothing otherwise. Every word of tracebloc.pinFor's contract above applies
 here; pinFor is this function plus "and the key must be a control-plane image".
 
-EXTRACTED, NOT COPIED (CLAUDE.md rule 9). D1 step 6 routes
+EXTRACTED, NOT COPIED. D1 step 6 routes
 `tracebloc/mysql-client` through tracebloc.tbRegistry like every other
 tracebloc-published image, so a SECOND image outside the control-plane set now
 needs the pin decision. Re-spelling `and $digest (eq ...)` at that site would
@@ -3474,8 +3474,7 @@ true
   cannot silently route an install at the wrong backend — a defect that has happened before.
 
   The single source for templates. The installer keeps two copies, because shell
-  cannot read Helm: `scripts/lib/credentials.sh::_backend_url` and
-  `scripts/lib/preflight.sh::_pf_backend_host`. Change all three together.
+  cannot read Helm: `_backend_url` and `_pf_backend_host`. Change all three together.
 */}}
 {{- define "tracebloc.backendUrl" -}}
 {{- $env := include "tracebloc.clientEnv" . -}}

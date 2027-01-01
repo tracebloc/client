@@ -184,16 +184,6 @@ _existing_training_values() {
   printf '%s' "$out"
 }
 
-# The installed release's carried ENVELOPE (RESOURCE_REQUESTS, or LIMITS when
-# that is absent), or nothing. Thin reader over the one shared lookup, kept
-# because it is the tested, readable entry point.
-_existing_training_resources() {
-  local v
-  v="$(_existing_training_values)" || return $?
-  [[ -n "$v" ]] || return 0
-  printf '%s' "${v%%|*}"
-}
-
 # ── envelope contract (GENERATED — do not hand-edit) ─────────────────────────
 #
 # These four numbers used to be typed out
@@ -203,8 +193,8 @@ _existing_training_resources() {
 #
 # They now come from ONE place — client-runtime/envelope_contract.json, whose
 # arithmetic lives in node_sizing.envelope_from_allocatable. bash cannot parse
-# JSON (jq is not a guaranteed prerequisite — see the helm-namespace note
-# below) and the bootstrap is signed and must not fetch anything unsigned, so
+# JSON (jq is not a guaranteed prerequisite)
+# and the bootstrap is signed and must not fetch anything unsigned, so
 # the constants are EMBEDDED here.
 #
 # What keeps an embed honest is the drift guard, not the comment:
@@ -474,7 +464,7 @@ _training_limits() {
   # mirrors the requests side back and resurrects the very
   # cpu limit this function exists to drop.
   #
-  # `$size` itself is never empty on any reachable path: _training_resources'
+  # `$size` itself is never empty on any reachable path: _resolve_training_size's
   # four-way fallback chain (env override -> installed release -> machine sizing
   # -> the contract-floor literal) always yields a value. An empty input would
   # return empty here, and that is the honest answer -- there is nothing to say
@@ -543,19 +533,10 @@ _machine_training_ceiling() {
   return 0
 }
 
-# The installed release's RESOURCE_PROVENANCE, or nothing. Thin reader over the
-# same shared lookup, so it can never disagree with the size beside it.
-_existing_training_provenance() {
-  local v
-  v="$(_existing_training_values)" || return $?
-  [[ -n "$v" ]] || return 0
-  printf '%s' "${v##*|}"
-}
-
 # Resolve the per-run training size AND who chose it, in one pass.
 #
-# Split out of _training_resources (which is now a thin wrapper over it) because
-# the two answers come from the same branch decision and the caller needs both.
+# One pass because the two answers come from the same branch decision and the caller
+# needs both.
 # Deriving them separately would mean either running the cluster probes twice or
 # re-implementing the branch logic beside itself — the exact duplication
 # exists to delete.
@@ -573,9 +554,8 @@ _resolve_training_size() {
   _TB_TRAINING_SIZE=""
   _TB_TRAINING_PROVENANCE=""
   # Set when the machine is readable but below the training floor. The WARNING
-  # lives in the caller, never here: _training_resources / _training_provenance
-  # are captured with $(...) and their tests compare the whole output, so a warn
-  # emitted from this function would corrupt every one of them.
+  # lives in the caller, never here: this function prints nothing, and the tests that
+  # read its answers compare the whole output.
   _TB_TRAINING_UNDERSIZED=0
   _TB_TRAINING_UNSCHEDULABLE=0
   # Set when what the installed release stores could not be read: the size below may
@@ -695,21 +675,6 @@ _training_override_ok() {
     esac
   done
   [[ -n "$milli" && -n "$bytes" ]]
-}
-
-# The per-run training size for the generated values ("cpu=N,memory=MMi").
-# Thin wrapper kept because it is the tested, readable entry point; the values
-# generation calls _resolve_training_size directly so it gets both answers from
-# a single pass of the cluster probes.
-_training_resources() {
-  _resolve_training_size
-  printf '%s' "$_TB_TRAINING_SIZE"
-}
-
-# Who chose the size _training_resources reports (installer | user | unknown).
-_training_provenance() {
-  _resolve_training_size
-  printf '%s' "$_TB_TRAINING_PROVENANCE"
 }
 
 # _envelope_display SIZE -- a training envelope ("cpu=12,memory=10854Mi") as a person
@@ -959,8 +924,7 @@ _measured_system_requests() {
 #     `pinned-over`, warned with the arithmetic; one the installer cannot
 #     verify is `unverified`.
 #
-# Like the resolver, this emits NOTHING on stdout: _training_resources is
-# captured with $(...), and text here would end up inside the value.
+# Like the resolver, this emits NOTHING on stdout.
 #
 # Printing is the caller's job, through _print_fit_lines. That helper uses an
 # `if`, not `[[ -n ]] && printer`, and ends in `return 0`: _TB_FIT_LINES can end

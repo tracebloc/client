@@ -474,6 +474,10 @@ _nvidia_toolkit_key_fetch() {
 # reach. KEEP, not empty, leaves them: this run wrote none, or the machine had them before.
 _nvidia_toolkit_missed() {
   TB_NVIDIA_TOOLKIT_MISSED="this machine couldn't ${1} NVIDIA's container toolkit from nvidia.github.io"
+  # A held lock or a full disk fails the same way, so the host is not blamed here.
+  if [[ "$1" == install ]]; then
+    TB_NVIDIA_TOOLKIT_MISSED="the package manager couldn't install NVIDIA's container toolkit, and its own error is above"
+  fi
   [[ -z "${2:-}" ]] || return 0
   tb_root rm -f "$TB_NVIDIA_TOOLKIT_APT_LIST" "$TB_NVIDIA_TOOLKIT_KEYRING" "$TB_NVIDIA_TOOLKIT_YUM_REPO" "$TB_NVIDIA_TOOLKIT_YUM_KEY" \
     || warn "Couldn't remove NVIDIA's repository files. If the package manager fails on nvidia.github.io, remove ${TB_NVIDIA_TOOLKIT_APT_LIST} or ${TB_NVIDIA_TOOLKIT_YUM_REPO}."

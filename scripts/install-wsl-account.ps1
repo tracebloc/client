@@ -343,7 +343,7 @@ function ConvertTo-SanitizedInput {
 
 # What a name may hold, said under every name Get-ClientName can't use: the CLI makes a
 # namespace of it as ConvertTo-ClientNameSlug does, provision.sh's _NAME_MAX at most.
-$ClientNameMax = 53
+$ClientNameMax = 37
 $ClientNameRule = "Use letters, digits and hyphens, up to $ClientNameMax characters; spaces and other signs become hyphens."
 
 # The name the client is registered under: TRACEBLOC_CLIENT_NAME, else asked for here.

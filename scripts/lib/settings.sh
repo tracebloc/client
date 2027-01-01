@@ -184,8 +184,8 @@ _refuse_invalid_cluster_name() {
 # shapes could plausibly be real password content.
 #
 # UTF-8 bytes (0x80+) preserved so international characters survive. Lives here
-# (shared) so BOTH the credential path (install-client-helm.sh) and the client-
-# name prompt (provision.sh) sanitize identically (customer-reported 2026-07-20).
+# (shared) so BOTH the credential path (_sanitize_credential) and the client-
+# name prompt sanitize identically (customer-reported 2026-07-20).
 # Mirrored by cli/internal/cli/sanitize.go and install-wsl.ps1's
 # ConvertTo-SanitizedInput — change all three together.
 _strip_paste_garbage() {

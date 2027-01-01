@@ -10,11 +10,11 @@
 #  fetches mint the machine credential, write it to disk, and run Helm. So the
 #  fetch is verified, not trusted:
 #
-#    1. Pin to an IMMUTABLE release tag (REF), not a mutable branch. Tag content
-#       on GitHub is content-addressable and cannot be moved under us; a branch
-#       ref can. The default REF below is bumped by the release pipeline on each
-#       release (see docs/SUPPLY_CHAIN.md). `curl | bash` of THIS script from a
-#       tag therefore transitively pins every sub-script to the same tag.
+#    1. Pin to one release tag (REF), not a mutable branch. A tag or its assets
+#       could still be replaced, so what is trusted is the manifest signed for
+#       that tag (2, 3), not the place it came from. The release pipeline bumps
+#       the default REF below on each release (see docs/SUPPLY_CHAIN.md), so
+#       `curl | bash` of THIS script pins every sub-script to its own tag.
 #    2. Fetch a signed manifest (manifest.sha256) listing the expected sha256 of
 #       every sub-script, verify each file against it, and ABORT on any mismatch
 #       or missing entry — BEFORE install-k8s.sh (and thus provision.sh / Helm)
@@ -563,7 +563,7 @@ fi
 # customer tag; and even where a tree IS present on the mirror it tracks only the
 # newest stable publish (the mirror's tree push is gated to that release), so a
 # raw-by-tag fetch of an older or pre-release tag would serve another release's
-# bytes and fail the signature check. Release assets are per-tag and immutable, so
+# bytes and fail the signature check. Release assets are published per tag, so
 # they are the correct transport for the sub-script *content* (signing happens in
 # CI *after* the tag is cut, so the manifest + its cosign material were always
 # release assets — the same pattern the CLI uses for SHA256SUMS). Every fetched
@@ -659,6 +659,7 @@ FILES=(
   "scripts/lib/machine-facts.sh"
   "scripts/lib/mysql-engine.sh"
   "scripts/lib/output.sh"
+  "scripts/lib/preflight-network.sh"
   "scripts/lib/preflight-storage.sh"
   "scripts/lib/preflight.sh"
   "scripts/lib/probe.sh"
@@ -941,9 +942,10 @@ verify_manifest_signature() {
   local cert="$TMPDIR/manifest.sha256.cert"
   local bundle="$TMPDIR/manifest.sha256.bundle"
   # The keyless signing identity: the release workflow's OIDC cert, from the ONE
-  # declaration above (SIGNER_ID_RE — both repo names, exact workflow, tag ref).
+  # declaration above (SIGNER_ID_RE — both repo names, exact workflow), held to the tag
+  # asked for: an older release's signed manifest served as $REF is refused.
   # Shared by both the offline-bundle and the online sig/cert paths below.
-  local id_re="$SIGNER_ID_RE"
+  local id_re="${SIGNER_ID_RE%v.\*}${REF//./[.]}\$"
   local issuer='https://token.actions.githubusercontent.com'
 
   if ! ensure_cosign; then

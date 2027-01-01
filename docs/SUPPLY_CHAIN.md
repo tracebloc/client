@@ -22,11 +22,11 @@ binary covered only the *leaf*; everything upstream of it was unverified.
 
 ## 2. The verification model (what the installer does today)
 
-1. **Immutable ref.** `scripts/install.sh` fetches every sub-script from a fixed
+1. **Pinned ref.** `scripts/install.sh` fetches every sub-script from a fixed
    release **tag** (`DEFAULT_REF`, e.g. `v2.0.1`), not a branch — as the tag's
    **release assets** (see the note below §2). A `TRACEBLOC_BRANCH` / non-`vX.Y.Z` ref is
    refused unless the operator sets `TRACEBLOC_ALLOW_UNVERIFIED=1` (developer-only,
-   and it shouts). Whatever the transport, the immutability that matters is the
+   and it shouts). Whatever the transport, what makes it safe is the
    **signed manifest** (item 2): the bytes are trusted because their digest is in
    a cosign-signed manifest, not because of where they were fetched from.
 
@@ -40,7 +40,10 @@ binary covered only the *leaf*; everything upstream of it was unverified.
    Sigstore — the same machinery the CLI binary uses). The bootstrap verifies
    `manifest.sha256.sig` against `manifest.sha256.cert` with cosign before
    trusting a single digest in it. The signing identity is pinned to the
-   tracebloc/client release workflow's OIDC certificate.
+   tracebloc/client release workflow's OIDC certificate **at the tag being
+   installed**: the certificate names the tag it was issued for, so an older
+   release's manifest, genuinely signed, is refused when it is served as a newer
+   one. An older release asked for by name (`TRACEBLOC_REF=<TAG>`) verifies as itself.
 
 4. **Fail-closed, never silent-skip.** If cosign is not on PATH, the bootstrap
    **bootstraps a pinned cosign** (downloads the release binary for the host
@@ -75,9 +78,12 @@ branch is `.github` + `README.md` only, verified 2026-09-18), so raw-by-tag 404s
 and even where a tree *is* present on the mirror it tracks only the **newest stable
 publish** (the mirror's tree push is gated to that release), so a raw-by-tag fetch
 of an older or pre-release tag would serve a *different release's* bytes and fail
-the signature check. **Release assets are per-tag and immutable**, so they are the
-correct transport. Only the maintainer/`TRACEBLOC_ALLOW_UNVERIFIED=1` path reads
-the tree, from `TRACEBLOC_SOURCE_REPO` (default `tracebloc/client`; point it at a
+the signature check. **Release assets are published per tag**, so they are the
+correct transport. They are not immutable: whoever can edit a release can replace
+its assets. What is trusted is the signed manifest, whose certificate must name the
+tag asked for (item 3), never the place a file came from. Only the
+maintainer/`TRACEBLOC_ALLOW_UNVERIFIED=1` path reads the tree, from
+`TRACEBLOC_SOURCE_REPO` (default `tracebloc/client`; point it at a
 public fork whose branch you pushed — the source repository is private, so its raw
 URLs need a token). On the customer path every fetched byte is verified against
 the signed manifest, so the transport is not a trust boundary. The dev path is
@@ -129,9 +135,16 @@ Helm installs; a reconcile of an existing client takes the same file. It stops
 before anything changes, with *This release isn't signed by tracebloc, so nothing
 was changed*, when the bundle is missing (a 404) or the chart does not verify
 against it; a download it cannot finish stops it in step 1's words for a host it
-cannot reach. On a host without curl, the same check runs at install time, before
+cannot reach. On a host without curl or tar, the same check runs at install time, before
 the chart is installed, and refuses the same way, with *This release isn't signed by
 tracebloc, so it wasn't installed*. The installer installs no ingestor chart.
+
+**A signature says who signed a chart, not which release it is**, and the Helm index
+that names the version is not signed. So after the signature verifies, the installer
+and the hourly auto-upgrade both read the name and version in the chart's own
+`Chart.yaml`, which the signature covers, and refuse a chart that is not the one the
+index listed: an older release served as a newer one stops the same way as an unsigned
+chart.
 
 - **cosign.** Only the pinned build (`COSIGN_VERSION` in `install.sh`) is used: the one
   the bootstrap downloaded and hands down (`TRACEBLOC_COSIGN`), or one on `PATH`, when
@@ -145,7 +158,9 @@ tracebloc, so it wasn't installed*. The installer installs no ingestor chart.
   `scripts/tests/install-chart-verify.bats` holds both to `install.sh`'s.
 - **What is not checked.** A local chart directory (`TRACEBLOC_CHART_PATH`, development
   and CI) is installed as it is, and `TRACEBLOC_ALLOW_UNVERIFIED=1` skips the check with
-  a warning on the terminal.
+  a warning on the terminal. The index itself is not signed, so one that leaves out the
+  newest release, or is served stale, is not noticed: the installer takes the newest
+  chart it lists, and the auto-upgrade sees nothing newer.
 - **The first signed release.** The first signed client chart is 1.16.0. Releases cut
   before it carry no bundle, so an installer that checks refuses them: it needs the
   newest stable chart in the index to be one a signing release published.
@@ -293,14 +308,15 @@ this PR, and some depend on repo settings or one-time decisions:
    TLS channel — a pragmatic trust root, strictly better than today's nothing,
    but not a signature-rooted one (you can't verify cosign's signature without
    cosign). For regulated buyers, document the stronger options: (a) pre-install
-   cosign via the OS package manager before running the installer, or (b) mirror
-   a pinned cosign internally. *(Owner: security; doc'd in §6 below.)*
+   the pinned cosign build before running the installer, or (b) mirror
+   that build internally. *(Owner: security; doc'd in §6 below.)*
 
 4. **Certificate-identity hardening — done.** The bootstraps
    pin the signer to the exact release workflow on a tag ref,
-   `https://github.com/tracebloc/(client|client-dev)/.github/workflows/release-helm-chart.yaml@refs/tags/v*`,
-   anchored at the start. Two repo names on purpose: the source repo was
-   renamed from `tracebloc/client` to the second name on 2026-09-17, and the
+   `https://github.com/tracebloc/(client|client-dev)/.github/workflows/release-helm-chart.yaml@refs/tags/<TAG>`,
+   anchored at both ends, `<TAG>` being the release asked for. Two repo names on
+   purpose: the source repo was renamed from `tracebloc/client` to the second name
+   on 2026-09-17, and the
    public `tracebloc/client` became a releases-only mirror. The keyless cert's
    SAN names the repo that *ran* the workflow, so every release cut before the
    rename carries the old name and every release after it the new one; both
@@ -404,9 +420,17 @@ a Windows binary); compare a sub-script's digest with
 `Get-FileHash -Algorithm SHA256 install-wsl.ps1` against its line in
 `manifest.sha256`.
 
-**Hardened / air-gapped sites:** install cosign from your OS package manager (or
-an internal mirror) *before* running the installer, so the bootstrap uses a
-cosign you already trust rather than downloading one.
+The pattern above accepts any release. To hold a file to the one release you asked
+for, as the installer does, end it with that tag: `@refs/tags/v2\.0\.1$` in place of
+`@refs/tags/v.*`. For a chart, also compare the version in
+`tar -xzOf client-<version>.tgz client/Chart.yaml` with the one you asked for.
+
+**Hardened / air-gapped sites:** a cosign installed from your OS package manager (or
+an internal mirror) *before* running the installer is the one the bootstrap checks the
+manifest with. The chart check (§2b) accepts only the pinned build (`COSIGN_VERSION` in
+`install.sh`): any other cosign is left alone and that build is downloaded from
+`github.com/sigstore/cosign`, so pre-install exactly that version to avoid the download.
+Its checksum list is fetched from there either way.
 
 ## 7. The Windows bootstrap (`scripts/install.ps1`)
 
@@ -414,7 +438,7 @@ Everything above applies to Windows as well — `scripts/install.ps1` is the
 PowerShell peer of `install.sh` and implements the same guarantee (added with
 the R8 Windows leg):
 
-1. **Immutable ref.** The release pipeline stamps `$DefaultRef` to the release
+1. **Pinned ref.** The release pipeline stamps `$DefaultRef` to the release
    tag in the same "Stamp the published installer" job that stamps `install.sh`
    (`release-helm-chart.yaml`), and self-tests the stamp before attaching the
    asset. An un-stamped copy (placeholder ref) **refuses to run**. `$env:TRACEBLOC_REF`

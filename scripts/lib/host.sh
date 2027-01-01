@@ -55,7 +55,7 @@ TB_GPU_FLOOR_VERDICT=""
 # by the container runtime's GPU probe for an NVIDIA GPU no container can see
 # , and in tracebloc's WSL distro by the Windows installer's report of an
 # NVIDIA GPU WSL cannot give it (wsl_cannot_see_gpu) -- ONLY those -- and passed to the chart as
-# env.GPU_UNSUPPORTED_REASON / env.GPU_UNSUPPORTED_NAME (install-client-helm.sh).
+# env.GPU_UNSUPPORTED_REASON / env.GPU_UNSUPPORTED_NAME (_gpu_unsupported_set_args).
 # Empty otherwise: an unreadable host or a failed GPU step is not "unsupported".
 # Assigned, never defaulted from the environment.
 TB_GPU_UNSUPPORTED_REASON=""
@@ -71,7 +71,7 @@ TB_GPU_NVIDIA_NAMES=""
 # _host_os_label -- this host's operating system as the dashboard shows it
 # : "Ubuntu 22.04", "Debian GNU/Linux 12", "macOS 15". Printed
 # to stdout, empty when it cannot tell. Passed to the chart as env.TRACEBLOC_HOST_OS
-# (install-client-helm.sh _host_os_set_args), and the resource monitor sends it on
+# (_host_os_set_args), and the resource monitor sends it on
 # every heartbeat as `os`. Only the installer can answer: the monitor runs in a pod,
 # whose /etc/os-release is the image's, and the macOS node's osImage is k3s's.
 # os-release is READ, never sourced (it is the host's file, and sourcing it would run
@@ -80,9 +80,9 @@ TB_GPU_NVIDIA_NAMES=""
 #
 # Inside WSL2 the machine is the Windows host, not the distro: the label is the
 # host's ("Windows 11"), from the OS caption the host reports over interop
-# (_windows_host_identity_once, install-client-helm.sh). When interop
+# (_windows_host_identity_once). When interop
 # cannot answer, or the caption is not one it can read, the distro's label stands.
-# Without probe.sh or install-client-helm.sh loaded the distro's label stands too.
+# Without probe.sh or machine-facts.sh loaded the distro's label stands too.
 _os_release_value() {  # $1 = key, $2 = file: the value, unquoted, or nothing
   sed -n "/^$1=/{s/^$1=//;p;q;}" "$2" 2>/dev/null \
     | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'\$//"

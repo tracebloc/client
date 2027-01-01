@@ -376,7 +376,7 @@ _gpu_wsl_lib_on_path() {
 # Windows driver's (_gpu_wsl_lib_on_path), reached over WSL's GPU bridge, and a
 # wedged bridge would hang the install with no further output. TB_WSL_INTEROP_TIMEOUT
 # bounds it, as it bounds the distro's other calls into Windows
-# (install-client-helm.sh). Outside the distro it is nvidia-smi, as before.
+# (_windows_host_identity). Outside the distro it is nvidia-smi, as before.
 _gpu_smi() {
   if declare -F tb_in_wsl_distro >/dev/null 2>&1 && tb_in_wsl_distro; then
     _bounded "${TB_WSL_INTEROP_TIMEOUT:-20}" nvidia-smi "$@"

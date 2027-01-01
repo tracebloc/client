@@ -174,11 +174,6 @@ _tb_progress_frame() {
     _tb_tty printf "\r  ${CYAN}%s${RESET} %s" "$1" "$2"
   fi
 }
-# _tb_progress_clear — wipe the line in place (more output follows); nothing when plain.
-_tb_progress_clear() {
-  _tb_animate || return 0
-  _tb_tty printf "\r\033[K"
-}
 # _tb_progress_end — wipe the line and restore the cursor; nothing when plain.
 _tb_progress_end() {
   _tb_animate || return 0

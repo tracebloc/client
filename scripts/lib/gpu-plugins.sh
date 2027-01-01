@@ -5,7 +5,7 @@
 # The GPU device plugin is no longer applied imperatively here.
 # It is now a Helm-managed DaemonSet rendered by the chart
 # (client/templates/gpu-device-plugin.yaml), gated on gpu.devicePlugin.enabled,
-# which lib/install-client-helm.sh sets from GPU_VENDOR. Moving it into the
+# which _gpu_decision_set_args sets from GPU_VENDOR. Moving it into the
 # release means it is reconciled on upgrade and removed on `helm uninstall`,
 # and the manifest is baked into the chart instead of downloaded from
 # raw.githubusercontent.com at install time.

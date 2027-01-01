@@ -256,13 +256,21 @@ _tb_chart_newest() {
   ' "$1"
 }
 
+# _tb_chart_identity TGZ -- the "NAME VERSION" its own Chart.yaml gives; nothing when TGZ
+# holds no TRACEBLOC_CHART_NAME chart.
+_tb_chart_identity() {
+  tar -xzOf "$1" "$TRACEBLOC_CHART_NAME/Chart.yaml" 2>/dev/null | awk '
+    /^(name|version):/ { v = $2; gsub(/[\042\047\r]/, "", v); f[$1] = v }
+    END { if (NR) print f["name:"], f["version:"] }'
+}
+
 # verify_client_chart [--before-deps] -- the chart this run installs, checked before
 # anything changes: the newest stable client chart in the Helm repository, against the
 # Sigstore bundle its release attaches beside it (<chart url>.bundle), signed as
 # TB_CHART_SIGNER_RE. Leaves the checked file in TB_CHART_VERIFIED. A local chart
 # (TRACEBLOC_CHART_PATH) is not checked; TRACEBLOC_ALLOW_UNVERIFIED=1 skips it and says
 # so. Anything else stops the run. --before-deps (main()'s step a) leaves a host with no
-# curl yet, which step b installs, to _resolve_chart_ref's call, which never skips; and
+# curl or tar yet, which step b installs, to _resolve_chart_ref's call, which never skips; and
 # only it lets a refusal say nothing was changed (_tb_chart_unsigned).
 verify_client_chart() {
   [[ -z "$TB_CHART_VERIFIED" ]] || return 0
@@ -274,11 +282,11 @@ verify_client_chart() {
     warn "The chart's signature isn't checked (TRACEBLOC_ALLOW_UNVERIFIED=1, for development only)"
     return 0
   fi
-  if [[ "${1:-}" == --before-deps ]] && ! has curl; then
-    log "Chart check: nothing to fetch with before step b; the chart is checked before it is installed."
+  if [[ "${1:-}" == --before-deps ]] && { ! has curl || ! has tar; }; then
+    log "Chart check: nothing to fetch or unpack with before step b; the chart is checked before it is installed."
     return 0
   fi
-  local dir pick ver url tgz try _tb_chart_step_a=""
+  local dir pick ver url tgz try is _tb_chart_step_a=""
   [[ "${1:-}" != --before-deps ]] || _tb_chart_step_a=1
   tb_scratch_dir dir tracebloc-chart || error_said "" "No private folder for the chart check could be made."
   tb_live_quiet "Checking the release..."
@@ -319,6 +327,10 @@ verify_client_chart() {
       --offline \
       "$tgz" >>"${LOG_FILE:-/dev/null}" 2>&1 \
     || _tb_chart_unsigned "${url##*/} does not verify against ${url##*/}.bundle as ${TB_CHART_SIGNER_RE}."
+  # The index is not signed: an older signed chart listed as $ver verifies too.
+  is="$(_tb_chart_identity "$tgz")" || is=""
+  [[ "$is" == "$TRACEBLOC_CHART_NAME $ver" ]] \
+    || _tb_chart_unsigned "${url##*/} holds '${is:-no $TRACEBLOC_CHART_NAME chart}', not '$TRACEBLOC_CHART_NAME $ver'."
   tb_live_done
   log "Chart check: ${url##*/} is signed by tracebloc's release workflow; installing that file."
   TB_CHART_VERIFIED="$tgz"

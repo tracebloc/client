@@ -1203,7 +1203,7 @@ _native_k3s_create_cluster() {
     # Refuse a host the fit refuses before anything exists; on k3s the
     # gate sizes from the host. It runs before the leftover guard, so a refused host is
     # never asked about its data. Guarded: cluster.sh can be sourced without
-    # install-client-helm.sh.
+    # training-fit.sh.
     if declare -F _precreate_fit_gate >/dev/null 2>&1; then _precreate_fit_gate; fi
     # D5: a new k3s must not silently adopt an earlier install's data.
     guard_leftover_data

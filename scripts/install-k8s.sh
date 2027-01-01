@@ -86,7 +86,7 @@ LIB_DIR="${SCRIPT_DIR}/lib"
 # a module. Refuse by name before the first source; plain printf, since errors.sh may be the one missing.
 _tb_missing=""
 for _tb_m in settings output progress errors retry download root kube host substrate record \
-  preflight preflight-storage detect-gpu gpu-nvidia gpu-amd setup-macos setup-linux cluster k3s k3s-firewall \
+  preflight preflight-storage preflight-network detect-gpu gpu-nvidia gpu-amd setup-macos setup-linux cluster k3s k3s-firewall \
   k3s-apparmor k3s-gpu k3s-prepared k3s-config k3s-kubeconfig gpu-plugins install-client-helm training-fit helm-progress mysql-engine credentials dashboard-link chart-source helm-set-args machine-facts helm-release summary diagnose; do
   [[ -f "${LIB_DIR}/${_tb_m}.sh" ]] || _tb_missing="${_tb_missing} ${_tb_m}.sh"
 done
@@ -103,7 +103,7 @@ source "${LIB_DIR}/root.sh"; source "${LIB_DIR}/kube.sh"; source "${LIB_DIR}/hos
 if [[ -f "${LIB_DIR}/telemetry.sh" ]]; then
   source "${LIB_DIR}/telemetry.sh"
 fi
-source "${LIB_DIR}/preflight.sh"; source "${LIB_DIR}/preflight-storage.sh"; source "${LIB_DIR}/detect-gpu.sh"
+source "${LIB_DIR}/preflight.sh"; source "${LIB_DIR}/preflight-storage.sh"; source "${LIB_DIR}/preflight-network.sh"; source "${LIB_DIR}/detect-gpu.sh"
 source "${LIB_DIR}/gpu-nvidia.sh"; source "${LIB_DIR}/gpu-amd.sh"; source "${LIB_DIR}/setup-macos.sh"; source "${LIB_DIR}/setup-linux.sh"
 source "${LIB_DIR}/cluster.sh"
 source "${LIB_DIR}/k3s.sh"
@@ -472,6 +472,7 @@ _main_steps_a_to_c() {
   step_header a "Checking your machine"
   run_preflight
   detect_gpu
+  _pf_nvidia_toolkit_host
   # Host audit: capability/privilege probe + the chosen install tier (INSTALL_TIER).
   # Guarded: a stale bootstrap without probe.sh simply skips it.
   if declare -F host_audit >/dev/null 2>&1; then

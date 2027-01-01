@@ -1196,7 +1196,7 @@ _mac_ct_merge_kubeconfig() {
 #  _native_k3s_refuse_host (k3s.sh), the one declaration of where native k3s runs, lets
 #  a Mac through to _mac_ct_refuse_host. Step b's install_macos (setup-macos.sh) is
 #  _mac_ct_install_macos, and step c's _native_k3s_create_cluster routes a Mac to
-#  _mac_ct_create_cluster (k3s.sh). Every run on a Mac comes here: a Mac has one
+#  _mac_ct_create_cluster. Every run on a Mac comes here: a Mac has one
 #  substrate, the one not retired there (tb_substrate_resolve, slim client 4.1).
 
 # _mac_ct_kubectl_version -- the kubectl the macOS node is driven with: the pinned k3s

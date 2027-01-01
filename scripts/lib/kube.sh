@@ -240,7 +240,7 @@ _hostpath_root() {
 # has registered the NVIDIA runtime (k3s-gpu.sh _native_k3s_gpu_wire, slim client 1.1i).
 # So this is the one honest gate for "should we request a GPU for jobs". Requesting nvidia.com/gpu on a
 # node that advertises 0 GPUs strands every job Pending, so the GPU
-# chart values (install-client-helm.sh) ride this, not bare GPU_VENDOR detection.
+# chart values (_gpu_decision_set_args) ride this, not bare GPU_VENDOR detection.
 # Wired means exactly GPU_VENDOR=nvidia and TRACEBLOC_GPU_WIRED=1; any other value of
 # either is "not wired". set -u safe: a unit test that sources only a single lib
 # may not have TRACEBLOC_GPU_WIRED, so it defaults here.

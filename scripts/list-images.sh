@@ -33,7 +33,7 @@
 #  `JOB_IMAGE_HOST` by hand -- it is derived, and setting it would be one more
 #  thing to get wrong. The defect is knowing WHAT TO COPY, not how to re-home it.
 #
-#  EVERYTHING HERE IS DERIVED (CLAUDE.md rule 1). A hand-written list of 32 image
+#  EVERYTHING HERE IS DERIVED. A hand-written list of 32 image
 #  names would drift the first time a task is renamed -- and
 #  exactly that drift already went unnoticed for months.
 #
