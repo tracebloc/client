@@ -977,8 +977,8 @@ restrictedDns:
 # because a path is a location: renaming it orphans a tenant's data instead of
 # moving it.
 #
-# A PATH IS NOT AN OBJECT, and this comment used to conflate the two (Bugbot,
-# High). The hostPath PVs' on-disk paths stay put, but the PersistentVolume
+# A PATH IS NOT AN OBJECT.
+# The hostPath PVs' on-disk paths stay put, but the PersistentVolume
 # OBJECTS are named through `tracebloc.fullname` -- `<name>-mysql-pv`,
 # `-data-pv`, `-logs-pv` -- so their names DO follow this key. Unlike the PVCs
 # they carry no `helm.sh/resource-policy: keep`, so on a bare-metal (hostPath)
@@ -1004,7 +1004,7 @@ restrictedDns:
 # every hostPath render, which is the path the refusal cannot reach.
 #
 # ON EVERY hostPath RENDER, not only an overridden one -- this sentence said
-# "of an overridden release" and the gate never matched it (Bugbot, Low). The
+# "of an overridden release" and the gate never matched it. The
 # gate is `hostPath.enabled` alone, deliberately: the hazard is the name MOVING,
 # and A->unset moves it just as much as unset->A. Gating the notice on the key
 # being SET would go quiet on exactly the direction where the operator has no

@@ -115,10 +115,10 @@ function Confirm-CoreDir {
 # signed; the version is that manifest's tag. tooling/wsl-rootfs-pin.sh bump moves
 # them, through facts.env, never here by hand.
 $WSL_ROOTFS_IMAGE = "ghcr.io/tracebloc/wsl-distro"
-$WSL_ROOTFS_SHA256 = "0846a8bcb469c64c2821db614d4440508d6561b178371801c10d3b2ee3eb1f8d"
-$WSL_ROOTFS_BYTES = "126330208"
-$WSL_ROOTFS_DIGEST = "sha256:92bc181882bfb6492282ab9135f4ecbf959f7a89d0cd0332c14b166ba8588728"
-$WSL_ROOTFS_VERSION = "ubuntu-24.04.5-20261017-v1.36.5-k3s1"
+$WSL_ROOTFS_SHA256 = "c66072d3b5492f69596ef1380765c2c86f41b8d1f14be95043d7db7f7b16031a"
+$WSL_ROOTFS_BYTES = "126634026"
+$WSL_ROOTFS_DIGEST = "sha256:d342f5ff5d2f934642544789210180c9c4fd8ddae6745cde6ec558ad4509b441"
+$WSL_ROOTFS_VERSION = "ubuntu-24.04.5-20261101-v1.36.6-k3s1"
 
 # The rest of this section, from the fetch to the import, the disk and the CA
 # roots, is install-wsl-distro.ps1, beside this file.

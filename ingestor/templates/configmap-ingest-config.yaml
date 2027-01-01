@@ -4,8 +4,7 @@ metadata:
   # Holds the customer's ingest.yaml and the pre-rendered JSON body that
   # the post-install hook POSTs. Both keys are populated at helm-template
   # time; the runtime hook never has to construct JSON itself, which
-  # eliminates an entire class of shell-escaping bugs (the
-  # original python3-based encoder had them).
+  # eliminates an entire class of shell-escaping bugs.
   #
   # Lifecycle: created by `helm install`, replaced by each `helm upgrade`,
   # and NOT removed by `helm uninstall`: it is a hook resource, which Helm
