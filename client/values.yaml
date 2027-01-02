@@ -803,16 +803,16 @@ images:
     # default, so an upgrade moves it. Written by tooling once a new ingestor release is
     # verified; never edit it by hand (docs/SECURITY.md §4.1.1).
     #
-    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.56** — VERIFIED
-    # against ghcr.io 2027-01-01 by verify-ingestor-release.sh in the
+    # ghcr.io/tracebloc/ingestor multi-arch index, **v0.13.62** — VERIFIED
+    # against ghcr.io 2027-01-02 by verify-ingestor-release.sh in the
     # digest-drift watch: a linux/amd64 + linux/arm64 OCI image index, the
-    # digest the `0.13` float, the `0.13.56` tag and the v0.13.56 GitHub Release
+    # digest the `0.13` float, the `0.13.62` tag and the v0.13.62 GitHub Release
     # name, with one version and revision label on both platforms; revision
-    # 0babfa7, on main and named by refs/tags/v0.13.56; SLSA provenance and a
+    # 5278cd0, on main and named by refs/tags/v0.13.62; SLSA provenance and a
     # cosign keyless signature from data-ingestors' release-image.yml at
-    # refs/tags/v0.13.56. What the release changes is in its GitHub Release
+    # refs/tags/v0.13.62. What the release changes is in its GitHub Release
     # notes and in the pin PR, which the watch opened.
-    prodDigestServiceDb: "sha256:18914b7373cfcb2bd14182f833e0c398e85a42c43b483e69352080b6d3a40afb"
+    prodDigestServiceDb: "sha256:c2cd028d5d0464ebe0344bd34d9fc140ff8678d08985c3cde2de02294e130a18"
 
     # -- What each pinned ingestor image says about itself, keyed by its digest: the
     # `version` and `capabilities` labels read off the image. The CLI reads them before it
@@ -820,8 +820,8 @@ images:
     # is not listed is not checked. Written by tooling together with the pin above; never
     # edit it by hand.
     pinnedImageLabels:
-      "sha256:18914b7373cfcb2bd14182f833e0c398e85a42c43b483e69352080b6d3a40afb":
-        version: "0.13.56"
+      "sha256:c2cd028d5d0464ebe0344bd34d9fc140ff8678d08985c3cde2de02294e130a18":
+        version: "0.13.62"
         capabilities: "ingest:v1,layout:4,multi_label_text_classification:fasta,object_detection:manifestless,option:example,tabular_classification:wide-table,tabular_regression:wide-table,task:causal_language_modeling,task:embeddings,task:image_classification,task:keypoint_detection,task:masked_language_modeling,task:multi_label_text_classification,task:object_detection,task:semantic_segmentation,task:sentence_pair_classification,task:seq2seq,task:tabular_classification,task:tabular_regression,task:text_classification,task:text_regression,task:time_series_classification,task:time_series_forecasting,task:time_to_event_prediction,task:token_classification,text_classification:fasta,text_regression:fasta,time_series_forecasting:named-time-column,token_classification:fasta"
 
     # -- Whether `prodDigestServiceDb` applies. Default true: on prod only. Set false on
