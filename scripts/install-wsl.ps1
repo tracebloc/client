@@ -702,11 +702,12 @@ function ConvertTo-DistroPath {
   if ($r.TimedOut) {
     # The state in WSL's own words, which it translates: it tells a stopped, missing or stuck distro apart.
     $l = Invoke-WslProbe -ArgumentList @('-l', '-v')
-    Log "wsl -l -v after the wslpath timeout (exit $($l.ExitCode), timed out $($l.TimedOut)): $($l.Output)"
+    Write-WslHangLog -Call $r -List $l
     $state = "$(@($l.Output -split "`r?`n" | Where-Object { $_ -match "^[\s*]*$WslDistroName\s" })[0])" -replace '[\s*]+', ' '
     Info "The tracebloc WSL distro did not answer within $WslDistroStartTimeoutSec seconds: asking it once more."
     $r = Invoke-WslProbe -ArgumentList $ask -TimeoutSec $WslPathRetryTimeoutSec
     if ($r.TimedOut) {
+      Write-WslProbeLog 'the second wslpath call that timed out' $r
       if (-not $state.Trim()) { $state = 'nothing about it' }
       throw "The tracebloc WSL distro did not answer within $WslDistroStartTimeoutSec seconds, or within $WslPathRetryTimeoutSec more when asked again, so the core cannot be started (wsl -l -v says: $($state.Trim())). Run this installer again; if it keeps failing, share this output with tracebloc support."
     }

@@ -136,7 +136,7 @@ function ConvertFrom-WslVersionText {
 # has to remember to. -FilePath is a seam for the test suite.
 function Invoke-WslProbe {
   param([string]$FilePath = (Get-WslExe), [string[]]$ArgumentList = @('--version'), [int]$TimeoutSec = $WslProbeTimeoutSec)
-  $r = [pscustomobject]@{ Started = $false; TimedOut = $false; ExitCode = $null; Output = ''; ErrorOutput = ''; StartError = ''; NativeErrorCode = $null }
+  $r = [pscustomobject]@{ Started = $false; TimedOut = $false; ExitCode = $null; Output = ''; ErrorOutput = ''; StartError = ''; NativeErrorCode = $null; Unread = $false }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $FilePath
   $psi.Arguments = ($ArgumentList -join ' ')
@@ -166,6 +166,11 @@ function Invoke-WslProbe {
   if (-not $p.WaitForExit($TimeoutSec * 1000)) {
     $r.TimedOut = $true
     try { $p.Kill() } catch { $r.StartError = "could not stop it: $($_.Exception.Message)" }
+    # What it wrote before it hung is kept. The read ends with the command, unless a
+    # child still holds the stream: so it is bounded, and Unread says it was cut.
+    foreach ($s in @(@('Output', $out), @('ErrorOutput', $err))) {
+      try { if ($s[1].Wait(2000)) { $r.($s[0]) = ([string]$s[1].Result) -replace "`0", '' } else { $r.Unread = $true } } catch { $r.Unread = $true }
+    }
     return $r
   }
   $p.WaitForExit()
@@ -173,6 +178,12 @@ function Invoke-WslProbe {
   $r.Output = ([string]$out.Result) -replace "`0", ''
   $r.ErrorOutput = ([string]$err.Result) -replace "`0", ''
   return $r
+}
+
+# One probe's whole answer, to the log only.
+function Write-WslProbeLog {
+  param([string]$What, [object]$Probe)
+  Log "$What (started $($Probe.Started), exit $($Probe.ExitCode), timed out $($Probe.TimedOut), output unread $([bool]$Probe.Unread)) stdout: [$($Probe.Output)] stderr: [$($Probe.ErrorOutput)] $($Probe.StartError)"
 }
 
 # TODO (S-W row 2): the hook for an organisation's policy refusing

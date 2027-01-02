@@ -1053,6 +1053,20 @@ function Format-WslProbeFailure {
   return "exit $($Probe.ExitCode)"
 }
 
+# What a hung wslpath leaves in the log: its own output, WSL's list, and whether the
+# distro's boot had finished. A systemctl that answers 'starting' names an unfinished
+# boot; one that hangs too says wsl.exe gets no command in. 15 s each is a bound, not a measurement.
+$WslHangAskTimeoutSec = 15
+function Write-WslHangLog {
+  param([object]$Call, [object]$List)
+  Write-WslProbeLog 'the wslpath call that timed out' $Call
+  Write-WslProbeLog 'wsl -l -v after the wslpath timeout' $List
+  foreach ($ask in @(@('is-system-running'), @('list-jobs', '--no-pager'))) {
+    $a = Invoke-WslProbe -ArgumentList (@('-d', $WslDistroName, '-u', 'root', '--exec', $DistroSystemctl) + $ask) -TimeoutSec $WslHangAskTimeoutSec
+    Write-WslProbeLog "systemctl $($ask[0]) after the wslpath timeout" $a
+  }
+}
+
 # Hand the host's trusted roots to DISTRO and prove its trust bundle holds them, then
 # restart k3s if it runs. Throws a refusal that names the step; never ends quietly
 # with roots the bundle does not hold.
