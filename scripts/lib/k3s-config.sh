@@ -263,8 +263,8 @@ _native_k3s_mint_node_name() {
 
 # _native_k3s_node_exists CONFIG -- 0 when k3s already runs a node that CONFIG was
 # written for, 1 when it runs none, 2 when this run cannot tell. Asked only when
-# CONFIG names no node, so a yes is a config.yaml whose node-name went missing after
-# the node was made:
+# CONFIG names no node, or not both ranges, so a yes is a config.yaml that lost them
+# after the node was made:
 #   - an adopted host: the administrator's k3s runs (_native_k3s_prepared_for_me).
 #   - the macOS node: run-args beside CONFIG, which _mac_ct_ensure_node writes after
 #     CONFIG and before it makes the node.
@@ -432,12 +432,36 @@ _native_k3s_cidr_overlap() {
   (( (an & mask) == (bn & mask) ))
 }
 
+# _native_k3s_running_cidrs -- the pair of TRACEBLOC_K3S_CIDR_PAIRS this machine's k3s
+# runs on, read back from its API as root: the one whose pod range holds every node's
+# podCIDR and whose service range holds the `kubernetes` service's address. The
+# datastore keeps both, so they still say it after k3s started without config.yaml, on
+# its own default flags. Returns 3 when k3s does not say, and 4 when it runs on ranges
+# this installer never sets.
+_native_k3s_running_cidrs() {
+  local pods svc pair p
+  pods="$(_native_k3s_read env KUBECONFIG="$TB_K3S_KUBECONFIG_PATH" "$TB_K3S_BIN_PATH" kubectl get nodes --request-timeout=5s -o 'jsonpath={.items[*].spec.podCIDR}' 2>/dev/null)" || return 3
+  svc="$(_native_k3s_read env KUBECONFIG="$TB_K3S_KUBECONFIG_PATH" "$TB_K3S_BIN_PATH" kubectl get service kubernetes -n default --request-timeout=5s -o 'jsonpath={.spec.clusterIP}' 2>/dev/null)" || return 3
+  [[ -n "$pods" && -n "$svc" ]] || return 3
+  for pair in "${TRACEBLOC_K3S_CIDR_PAIRS[@]}"; do  # set-u-safe: TRACEBLOC_K3S_CIDR_PAIRS is a file-scope constant
+    _native_k3s_cidr_overlap "${pair#* }" "$svc" || continue
+    for p in $pods; do _native_k3s_cidr_overlap "${pair% *}" "$p" || continue 2; done
+    printf '%s\n' "$pair"
+    return 0
+  done
+  return 4
+}
+
 # _native_k3s_pick_cidrs [CONFIG] -- the "<cluster-cidr> <service-cidr>" pair for this
 # host. An existing CONFIG keeps its pair: pods and services already carry addresses
-# from it. Otherwise the first pair in TRACEBLOC_K3S_CIDR_PAIRS that no host route overlaps --
-# on native Linux the pod routes land on the host, so a collision misroutes the host's
-# own traffic. When every pair overlaps a route, the install is refused and the routes
-# are named; so is a route this cannot read.
+# from it. When CONFIG does not name both but k3s already runs a node
+# (_native_k3s_node_exists, or cannot tell), the pair is read back from k3s
+# (_native_k3s_running_cidrs), whatever the routes say now; its 3 or 4 is returned, and
+# the caller ends the run with _native_k3s_pick_cidrs_stop. Otherwise the first pair in
+# TRACEBLOC_K3S_CIDR_PAIRS that no host route overlaps -- on native Linux the pod routes
+# land on the host, so a collision misroutes the host's own traffic. When every pair
+# overlaps a route, the install is refused and the routes are named; so is a route this
+# cannot read.
 _native_k3s_pick_cidrs() {
   local cfg="${1:-$TB_K3S_CONFIG_PATH}" have_c have_s rc=0 routes pair dest cidr hits all="" line f1 f2 rest
   have_c="$(_native_k3s_config_value cluster-cidr "$cfg")" || rc=$?
@@ -445,6 +469,13 @@ _native_k3s_pick_cidrs() {
   [[ "$rc" -eq 0 ]] || error "native k3s: ${cfg} exists but could not be read, so the pod and service ranges it holds cannot be kept. Check it with 'sudo cat ${cfg}', then re-run."
   if [[ -n "$have_c" && -n "${have_s:-}" ]]; then
     printf '%s %s\n' "$have_c" "$have_s"
+    return 0
+  fi
+  rc=0; _native_k3s_node_exists "$cfg" || rc=$?
+  if [[ "$rc" -ne 1 ]]; then
+    pair="$(_native_k3s_running_cidrs)" || return "$?"
+    log "native k3s pod and service ranges: ${pair% *} and ${pair#* } (read back from k3s; ${cfg} no longer named them)."
+    printf '%s\n' "$pair"
     return 0
   fi
   routes="$(_native_k3s_host_routes)" || error "native k3s: couldn't read this machine's routes (/proc/net/route), so it cannot tell which pod and service ranges are free. Check that /proc is mounted and readable, then re-run."
@@ -480,6 +511,19 @@ _native_k3s_pick_cidrs() {
     all="${all:+${all}; }${pair}: ${hits}"
   done
   error "native k3s: every pod and service range this installer can use overlaps a route on this machine (${all}). Free one of those ranges, then re-run."
+}
+
+# _native_k3s_pick_cidrs_stop RC [CONFIG] -- end the run where _native_k3s_pick_cidrs
+# returned RC for CONFIG, in the caller's shell, so the end block says what to do.
+_native_k3s_pick_cidrs_stop() {
+  local cfg="${2:-$TB_K3S_CONFIG_PATH}"
+  case "$1" in
+    3) tb_fail_next "Start k3s if it is stopped, then run the installer again:"
+       error_said "Can't tell which network ranges your k3s uses" "native k3s: ${cfg} no longer names the pod and service ranges of this machine's k3s, and k3s did not say them. Other ranges would break the cluster whose data is here. Start k3s if it is stopped, then re-run. Or run \"tracebloc delete\", which deletes k3s and its data, then install again." ;;
+    4) tb_fail_next "Use the config.yaml this k3s was set up with, then run the installer again:"
+       error_said "This machine's k3s uses network ranges tracebloc never sets" "native k3s: ${cfg} does not name the pod and service ranges of this machine's k3s, and the ones it runs on are none of this installer's, so it may not be tracebloc's. This run changes nothing in it. Put the config.yaml it was set up with at that path, or, if you no longer need that k3s, remove it with ${TB_K3S_UNINSTALL_PATH}, which deletes that cluster and its data. Then re-run." ;;
+    *) exit "$1" ;;
+  esac
 }
 
 # _native_k3s_cgroup_version -- v2 when the unified hierarchy is mounted at the

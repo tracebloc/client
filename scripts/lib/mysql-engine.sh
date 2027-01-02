@@ -45,13 +45,13 @@ TB_MYSQL_57_PIN_DIGEST="sha256:f546e47fb339e0982c902cef063b081ccf2cbbaf35b475287
 # digest the installer's 8.4 block pins and what an absent
 # digest renders for the dev-mode reader (_values_mysql_engine). Held to
 # client/values.yaml by the same bats case.
-TB_MYSQL_84_DEFAULT_DIGEST="sha256:a15a742732ee9351593b1e84d8ed0f0a54295188ab64644ac62b22c6f450cecd"
+TB_MYSQL_84_DEFAULT_DIGEST="sha256:b8090ca5134dc33b3b8279203ad08bcd1e4593caf03ac261c7ee920a60001402"
 # The chart's earlier 8.4 defaults, newest first, comma-separated. Earlier
 # installers wrote them into the values file, so clients carry them: every reader
 # below still reads them as 8.4, as tracebloc.mysqlEngineMajor does (held by
 # install-client-helm.bats). A re-pin puts the digest it replaces in front:
 # tooling/image-auto-pin.sh writes both lines.
-TB_MYSQL_84_EARLIER_DIGESTS="sha256:70b9605a3d94da6b602260f1408b19624e939893c30b12f89bdc9f04ef311e38,sha256:f1047487b225575c8453b224038ca56fa7af9b17715900602fc1e918c4e3c66c,sha256:d94b15942e7d6e4bcbc8f4a10d570f9058cea3b842b79dfbae9a79371ceff3ee,sha256:31fe86bd6777894b98059c3dd3f678e8ef6f164eaa44cdcfd9b1790d7a24a470,sha256:0050bd8f38d07bed86a4f5b5791314516efd47134c98ee75a8968471aa2ebc93,sha256:f58060c5bba7e88190725c6f4c980c45bc39cad186f507dd5557522db7cda35d"
+TB_MYSQL_84_EARLIER_DIGESTS="sha256:a15a742732ee9351593b1e84d8ed0f0a54295188ab64644ac62b22c6f450cecd,sha256:70b9605a3d94da6b602260f1408b19624e939893c30b12f89bdc9f04ef311e38,sha256:f1047487b225575c8453b224038ca56fa7af9b17715900602fc1e918c4e3c66c,sha256:d94b15942e7d6e4bcbc8f4a10d570f9058cea3b842b79dfbae9a79371ceff3ee,sha256:31fe86bd6777894b98059c3dd3f678e8ef6f164eaa44cdcfd9b1790d7a24a470,sha256:0050bd8f38d07bed86a4f5b5791314516efd47134c98ee75a8968471aa2ebc93,sha256:f58060c5bba7e88190725c6f4c980c45bc39cad186f507dd5557522db7cda35d"
 
 # The engine a mysql-client image reference runs: 5.7, 8.4, 8.0 or unknown. The
 # same classification tracebloc.mysqlEngineMajor makes of the values that

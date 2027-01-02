@@ -796,7 +796,7 @@
         "boolean",
         "null"
       ],
-      "description": "OPERATOR OVERRIDE, normally unset. When null the effective value comes from bootstrapDbReparentByEnv keyed on the resolved CLIENT_ENV, mirroring narrowEdgeuser. Re-parent the account-minting bootstrap DDL off the root-equivalent edgeuser onto MySQL root (the runtime reads DB_BOOTSTRAP_USER/PASSWORD), the prerequisite for REVOKE/DROP of edgeuser. Off everywhere by default; flip per environment, only after perExperimentDbCreds is verified on the fleet and the S0 SHOW GRANTS snapshot is captured. When on, bootstrapDbPassword is REQUIRED."
+      "description": "OPERATOR OVERRIDE, normally unset. When null the effective value comes from bootstrapDbReparentByEnv keyed on the resolved CLIENT_ENV, mirroring narrowEdgeuser. Re-parent the account-minting bootstrap DDL off the root-equivalent edgeuser onto MySQL root (the runtime reads DB_BOOTSTRAP_USER/PASSWORD), the prerequisite for REVOKE/DROP of edgeuser. On for stg and prod by default. When on, it needs root's password: rotateMysqlRoot on, or bootstrapDbPassword set."
     },
     "bootstrapDbPassword": {
       "type": "string",
@@ -807,7 +807,7 @@
         "boolean",
         "null"
       ],
-      "description": "OPERATOR OVERRIDE, normally unset. When null the effective value comes from rotateMysqlRootByEnv keyed on the resolved CLIENT_ENV, mirroring narrowEdgeuser. chart-manage the mysql-client root password (generated Secret + MYSQL_ROOT_PASSWORD env) so a FRESH datadir is born rotated off the image's baked literal. Off everywhere by default. Only rotates a fresh datadir; an existing secure environment needs the one-time ALTER USER 'root' rollout DDL (reads the same Secret), or selfRotateMysqlRoot, which has mysqld run it at every start. Turning it on rolls the mysql pod."
+      "description": "OPERATOR OVERRIDE, normally unset. When null the effective value comes from rotateMysqlRootByEnv keyed on the resolved CLIENT_ENV, mirroring narrowEdgeuser. chart-manage the mysql-client root password (generated Secret + MYSQL_ROOT_PASSWORD env) so a FRESH datadir is born rotated off the image's baked literal. On for stg and prod by default. Only rotates a fresh datadir; an existing secure environment needs the one-time ALTER USER 'root' rollout DDL (reads the same Secret), or selfRotateMysqlRoot, which has mysqld run it at every start. Turning it on rolls the mysql pod."
     },
     "mysqlRootPassword": {
       "type": "string",
@@ -1756,7 +1756,7 @@
     },
     "resources": {
       "type": "object",
-      "description": "Container resource requests and limits for mysql, jobs-manager, and pods-monitor. See values.yaml for the rationale behind the defaults.",
+      "description": "Container resource requests and limits for mysql, jobs-manager, and pods-monitor.",
       "properties": {
         "mysql": {
           "type": "object",

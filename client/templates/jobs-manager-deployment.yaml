@@ -302,6 +302,9 @@ spec:
         imagePullPolicy: {{ include "tracebloc.controlPlanePullPolicy" (dict "image" "jobsManager" "root" $) }}
         securityContext:
           allowPrivilegeEscalation: false
+          # The image writes one path outside the claims below: its own log, under
+          # /app/logs. /tmp is writable too, for Python's tempfile.
+          readOnlyRootFilesystem: true
           capabilities:
             drop: ["ALL"]
         # 256Mi was too tight under load: on a busy cluster the Service Bus
@@ -359,7 +362,7 @@ spec:
         # and the measured trim (2026-09-13) sets requests.memory to 192Mi from a
         # 105 MiB p95 / 103 MiB restart peak, while the LIMIT stays 1Gi, so the
         # request == limit equality is deliberately broken here: see the derivation on
-        # values.yaml#resources for why the request moved and the limit did not.
+        # values.yaml#resources: requests follow measured peaks, limits cover restarts.
         resources:
           requests:
             cpu: {{ .Values.resources.jobsManager.requests.cpu | default "150m" | quote }}
@@ -488,6 +491,10 @@ spec:
           - name: artifact-cache
             mountPath: /data/artifact-cache
           {{- end }}
+          - name: api-logs
+            mountPath: /app/logs
+          - name: api-tmp
+            mountPath: /tmp
         env:
         {{- include "tracebloc.proxyEnv" . | nindent 8 }}
         {{- include "tracebloc.telemetryOptOutEnvUnlessPassthrough" . | nindent 8 }}
@@ -1173,6 +1180,8 @@ spec:
         imagePullPolicy: {{ include "tracebloc.controlPlanePullPolicy" (dict "image" "podsMonitor" "root" $) }}
         securityContext:
           allowPrivilegeEscalation: false
+          # As on the api container: the image writes only its log, under /app/logs.
+          readOnlyRootFilesystem: true
           capabilities:
             drop: ["ALL"]
         # Same cluster-recovery treatment as the api container above —
@@ -1197,6 +1206,10 @@ spec:
         volumeMounts:
         - name: logs-volume
           mountPath: "/data/logs"
+        - name: pods-monitor-logs
+          mountPath: /app/logs
+        - name: pods-monitor-tmp
+          mountPath: /tmp
         env:
         {{- include "tracebloc.proxyEnv" . | nindent 8 }}
         {{- include "tracebloc.telemetryOptOutEnvUnlessPassthrough" . | nindent 8 }}
@@ -1292,4 +1305,14 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "tracebloc.artifactCachePvc" . }}
         {{- end }}
+        # Scratch for the two read-only containers, each its own. No sizeLimit: each
+        # image caps its log itself, and passing a limit evicts the pod.
+        - name: api-logs
+          emptyDir: {}
+        - name: api-tmp
+          emptyDir: {}
+        - name: pods-monitor-logs
+          emptyDir: {}
+        - name: pods-monitor-tmp
+          emptyDir: {}
       restartPolicy: Always

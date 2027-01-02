@@ -176,8 +176,12 @@ spec:
           # first time -- but only where that reconcile can run, which is exactly
           # what the helper gates on.
           imagePullPolicy: {{ include "tracebloc.controlPlanePullPolicy" (dict "image" "resourceMonitor" "root" $) }}
+          # The image opens its log file in the directory it starts in, and its own
+          # directory is read-only. Its command and its data files use full paths.
+          workingDir: /tmp
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           volumeMounts:
@@ -187,6 +191,8 @@ spec:
             - name: host-sys
               mountPath: /host/sys
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
             # The node's filesystem, for the Storage meter. The
             # cockpit shows the WHOLE storage available to the client, not
             # `client-pvc`: `pvc.data` is a request, not a reservation, so on the
@@ -296,6 +302,11 @@ spec:
           hostPath:
             path: /sys
             type: Directory
+        # The image's log file never rotates. At the limit the pod is evicted and the
+        # DaemonSet starts a new one, so the log cannot fill the node's disk.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
         # `/` by default, because "the client's storage" is the node's root
         # filesystem. A node whose datasets sit on a DEDICATED disk mounted
         # deeper in the tree must point this at that mount instead -- statvfs

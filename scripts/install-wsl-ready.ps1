@@ -465,6 +465,7 @@ $CoreSettingsNotUsed = [ordered]@{
   TRACEBLOC_CHART_PATH        = 'a chart folder on Windows is not handed to the distro'
   TRACEBLOC_VALUES_FILE       = 'a values file on Windows is not handed to the distro'
   TRACEBLOC_SKIP_AUTOSTART    = 'on Windows tracebloc always starts when you sign in'
+  TRACEBLOC_GPU_SMI_TIMEOUT   = 'the tracebloc WSL distro bounds nvidia-smi with TRACEBLOC_WSL_INTEROP_TIMEOUT'
   TRACEBLOC_LOCAL_API         = 'the local dashboard port is not set up on Windows'
   TRACEBLOC_LOCAL_API_HOST_PORT = 'the local dashboard port is not set up on Windows'
   TRACEBLOC_LOCAL_API_NODE_PORT = 'the local dashboard port is not set up on Windows'

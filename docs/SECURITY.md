@@ -50,6 +50,8 @@ The following parts of the system are treated as trusted and are **not** in scop
 - The **jobs-manager** and **pods-monitor** containers (tracebloc/jobs-manager, tracebloc/pods-monitor). Trusted, and still held to their own account: a `ValidatingAdmissionPolicy` (`<release>-jobs-manager-accounts`) admits jobs-manager's pods and Jobs only as the namespace's `default` ServiceAccount, with one exception, the MySQL migration Job, which runs as auto-upgrade's account and is admitted in that exact shape. jobs-manager may also update a pod of its own account, which is how it annotates its own pod. The policy also refuses jobs-manager's writes of ServiceAccount token Secrets and Helm release records. An existing install with auto-upgrade gets it in two upgrades: the first gives auto-upgrade's account the right to manage the policy, the next one adds the policy. It is not installed with `clusterScope: false` and `autoUpgrade.enabled: false` together, nor on a cluster that does not serve the API. The policy does not limit which volumes or privileges a Job asks for; that is Pod Security's part (§4.7).
 - The **egress gate** (`egress-gate`), which carries training traffic to tracebloc and holds the client's login (§4.1).
 - The **resource-monitor** DaemonSet (tracebloc/resource-monitor).
+
+  The jobs-manager, pods-monitor and resource-monitor containers run with `readOnlyRootFilesystem: true`. Outside their data volumes they can write only to `emptyDir` scratch: `/tmp`, and for the first two also `/app/logs`, where they keep their log.
 - The **auto-upgrade** CronJob (on by default). Its ServiceAccount has full control of the release namespace and can gain cluster-admin, because it may rewrite the ClusterRoles this chart owns, its own included. Trust it as you would a cluster admin, or set `autoUpgrade.enabled: false` and upgrade by hand.
 - The customer's own Kubernetes cluster, including its worker nodes and admins.
 - Tracebloc engineers publishing the training base images (`tracebloc/*-cpu`, `tracebloc/*-gpu`) and the chart artifact.
@@ -960,6 +962,7 @@ Cross-reference for reviewers and contributors.
 | Pod + container securityContext | same |
 | Shared volume `readOnly` | same |
 | `readOnlyRootFilesystem` + emptyDir mounts | same (every task type) |
+| `readOnlyRootFilesystem` on jobs-manager, pods-monitor and resource-monitor | [`client:templates/jobs-manager-deployment.yaml`](../client/templates/jobs-manager-deployment.yaml), [`templates/resource-monitor-daemonset.yaml`](../client/templates/resource-monitor-daemonset.yaml) |
 | Training-pod NetworkPolicy | [`client:templates/network-policy-training.yaml`](../client/templates/network-policy-training.yaml) |
 | Namespace PSA labels | [`client:templates/namespace.yaml`](../client/templates/namespace.yaml) (opt-in) |
 | Experiment scratch-path env | `tracebloc-engine:core/utils/general.py` |
@@ -995,6 +998,7 @@ Cross-reference for reviewers and contributors.
 - **2026-12-31** — Corrected statements that did not match the chart: auto-upgrade can gain cluster-admin (§1.2, §3); the Pod Security labels need `namespace.create: true` (§4.7, §6.6, §8.5); which training pods still hold the client's token (§4.1, §8.2); jobs-manager's MySQL root password and the automatic `edgeuser` retirement (§4.1.1, §8.10); the §4.2 policy, now the default render; and the §6.2 manual check, which expected the opposite of the default policy.
 - **2027-01-01** — Added §5.6 and §5.7: a new install on k3s encrypts its Secrets on disk and an existing one stays as it is; the untested UDP `8472`; what the WSL distro shares with Windows (interop, drive mounts, trusted root certificates).
 - **2027-01-01** — §1.2: jobs-manager's pods, Jobs and Secrets are held to its own account by an admission policy.
+- **2027-01-01** — §1.2, §10: the jobs-manager, pods-monitor and resource-monitor containers run with a read-only root filesystem.
 
 ---
 

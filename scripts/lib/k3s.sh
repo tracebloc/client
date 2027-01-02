@@ -1028,13 +1028,13 @@ _native_k3s_refuse_server_state() {
 
 # _native_k3s_presence -- 0 when this machine already runs the k3s this installer set
 # up (a re-run), 1 when it has no k3s. A k3s someone else set up is refused here: its
-# flags are not ours, so adopting it would lose D4's guarantees. "Ours" is a k3s unit
-# or config.yaml together with config.yaml's marker line or an install record that
-# lists `k3s-install`. An agent unit is never ours: this installer sets up one server.
+# flags are not ours, so adopting it would lose D4's guarantees. "Ours" is config.yaml's
+# marker line or, only with no config.yaml, a record that lists `k3s-install` (it outlives
+# k3s-uninstall.sh). An agent unit is never ours: this installer sets up one server.
 # A sudo that cannot answer is refused too: "no k3s" is only said when root saw none.
 # Neither is it said over an earlier k3s's cluster state (_native_k3s_refuse_server_state).
 _native_k3s_presence() {
-  local found="" p body rec
+  local found="" p body rec edited=""
   for p in "$TB_K3S_UNIT_PATH" "$TB_K3S_AGENT_UNIT_PATH" "$TB_K3S_CONFIG_PATH"; do
     if tb_root test -e "$p"; then found="${found:+${found}, }${p}"; fi
   done
@@ -1057,11 +1057,15 @@ _native_k3s_presence() {
     if tb_root test -e "$TB_K3S_CONFIG_PATH"; then
       body="$(tb_root cat "$TB_K3S_CONFIG_PATH")" \
         || error "native k3s: ${TB_K3S_CONFIG_PATH} exists but could not be read, so this run cannot tell whether the k3s on this machine is the one tracebloc set up. Check it with 'sudo cat ${TB_K3S_CONFIG_PATH}', then re-run."
-      case $'\n'"$body"$'\n' in *$'\n'"${TB_K3S_CONFIG_MARKER}"$'\n'*) return 0 ;; esac
+      case $'\n'"$body"$'\n' in *$'\n'"${TB_K3S_CONFIG_MARKER}"$'\n'*) return 0 ;; *) edited=1 ;; esac
+    else
+      # The same probe again: a config.yaml root could not see is not an absent one.
+      tb_root test -d / || error "native k3s: sudo did not answer, so this run cannot tell whether ${TB_K3S_CONFIG_PATH} exists, and it never adopts a k3s it cannot fully see. Check that 'sudo true' runs, then re-run."
     fi
     rec="$(tb_record_path)"
     if [[ -f "$rec" ]] && grep -F '"kind": "k3s-install"' "$rec" >/dev/null 2>&1; then
-      return 0
+      [[ -n "$edited" ]] || return 0
+      error "A k3s that this installer did not set up is already on this machine (${found}): tracebloc set one up here before, but ${TB_K3S_CONFIG_PATH} is not the file it wrote, so this run changes nothing. If this is tracebloc's k3s and the file was edited, put this line back at its top, then re-run: ${TB_K3S_CONFIG_MARKER} If it is another k3s, remove it with ${TB_K3S_UNINSTALL_PATH}, which deletes that cluster and its data, then re-run."
     fi
   fi
   error "A k3s that this installer did not set up is already on this machine (${found}), and tracebloc will not take over a k3s whose settings it did not choose. Remove it with ${TB_K3S_UNINSTALL_PATH} (k3s-agent-uninstall.sh for an agent), which deletes that cluster and its data, then re-run."
@@ -1224,7 +1228,7 @@ _native_k3s_create_cluster() {
 
   # 2. The configuration.
   name="$(_native_k3s_node_name)" || _native_k3s_node_name_stop "$?"
-  cidrs="$(_native_k3s_pick_cidrs)"
+  cidrs="$(_native_k3s_pick_cidrs)" || _native_k3s_pick_cidrs_stop "$?"
   cgroup="$(_native_k3s_cgroup_version)"
   # The volumes' directory, frozen in an existing config.yaml (1.1d). Step b asked for
   # the password, so a 3 here means sudo lost it; either way nothing is guessed.

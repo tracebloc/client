@@ -257,7 +257,9 @@ function Find-Gpu {
   $script:GPU_UNSUPPORTED_REASON = ""; $script:GPU_UNSUPPORTED_NAME = ""; $script:GPU_UNSUPPORTED_CODE = ""
 
   try {
-    $gpus = @(Get-CimInstance Win32_VideoController |
+    # -ErrorAction Stop: a WMI error is non-terminating, so without it the list would be
+    # empty and read as "no GPU" instead of reaching the catch.
+    $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction Stop |
             Where-Object { $_.Name -notmatch "Microsoft|Basic|VirtualBox" })
     # NVIDIA first, wherever WMI lists it: an NVIDIA card beside an Intel iGPU or an AMD card
     # is an NVIDIA machine, never judged by whichever adapter came first.
@@ -277,8 +279,9 @@ function Find-Gpu {
       else { Info "No GPU found $Dot training will use the CPU" }
     }
   } catch {
-    Info "No GPU found $Dot training will use the CPU"
     Log "GPU detection failed: $_"
+    Warn "Couldn't check this machine for a GPU: Windows did not list its display adapters. Training will use the CPU."
+    Hint "If this machine has an NVIDIA GPU, restart Windows, then re-run the installer."
   }
 
   if ($script:GPU_VENDOR -eq "nvidia" -and -not (Test-GpuArchSupported)) { Set-GpuArchUnsupported $nv[0].Name }

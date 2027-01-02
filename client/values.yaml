@@ -552,7 +552,9 @@ restrictedDns:
 # training and ingestion pods are never read. It sends with its own service account's
 # token, and its queue takes at most 1 GiB of disk per node.
 telemetryCollector:
-  # -- `enabled` is unset on purpose, and unset is not false:
+  # -- While `usageReporting.followAnswer` below is on (default) and its `answer` is not
+  # "yes", the Collector is off, even with `enabled: true`. Otherwise `enabled` decides. It
+  # is unset on purpose, and unset is not false:
   #   (unset)          the Collector runs when the container lists below are complete.
   #                    If not, it is skipped, and <release>-telemetry-status says why.
   #   enabled: true    it runs; an incomplete list refuses the release, naming the list.
@@ -879,9 +881,9 @@ images:
     #   digest: "sha256:f546e47fb339e0982c902cef063b081ccf2cbbaf35b475287d583b9bf3163354"
     # Without it, an upgrade to this chart is refused before MySQL starts and rolls back;
     # no data is touched.
-    digest: "sha256:a15a742732ee9351593b1e84d8ed0f0a54295188ab64644ac62b22c6f450cecd"
+    digest: "sha256:b8090ca5134dc33b3b8279203ad08bcd1e4593caf03ac261c7ee920a60001402"
   busybox:
-    # busybox from Docker Hub, used by the mysql and jobs-manager init containers.
+    # busybox from Docker Hub, used by the chart's helper containers.
     repository: library/busybox
     tag: "1.38"
     # Pinned by digest; `digestFor` decides which image the pin applies to.
@@ -1395,9 +1397,9 @@ bootstrapDbPassword: ""
 #
 # So that nothing ends up with a password the database does not accept, the chart REFUSES to
 # generate one when
-#   1. the database volume already exists and selfRotateMysqlRoot is off;
-#   2. mysqlDatadirExists says it does; or
-#   3. it renders without a live cluster (`helm template`, `--dry-run`, ArgoCD's default
+#   1. selfRotateMysqlRoot is off and the database volume already exists, or
+#      mysqlDatadirExists says it does; or
+#   2. it renders without a live cluster (`helm template`, `--dry-run`, ArgoCD's default
 #      render, Flux post-render), where the value could not be kept. Set mysqlRootPassword
 #      there, or render server-side.
 #
@@ -1425,9 +1427,10 @@ mysqlRootPassword: ""
 mysqlRootRotationAcknowledged:
 
 # Declares that the MySQL database ALREADY EXISTS, for a render that cannot see its
-# volume (no live cluster, or a renamed PVC): the chart then refuses to generate a root
-# password for it. It only ever causes a refusal and rotates nothing. Leave it unset on
-# a fresh install. See docs/migration-tools/rotate-mysql-root.md.
+# volume (no live cluster, or a renamed PVC): while selfRotateMysqlRoot is off, the chart
+# then refuses to generate a root password for it. It only ever causes a refusal and
+# rotates nothing. Leave it unset on a fresh install. See
+# docs/migration-tools/rotate-mysql-root.md.
 mysqlDatadirExists:
 
 # ============================================================

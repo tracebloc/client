@@ -139,9 +139,12 @@ _nvidia_unsupported_name() {
 # update the driver to FLOOR's series on this machine, or nothing. Printed, never run:
 # prepare-host reaches this, and only the root executor runs sudo there. The --gpgpu
 # driver has no nvidia-smi, which is in nvidia-utils (gpu-nvidia.sh _nvidia_utils_install).
+# With apt alone it is nothing when apt lists no such package (Debian names its driver
+# without the series): a command that can only fail is no remedy.
 _nvidia_driver_update_cmd() {
   if has ubuntu-drivers; then printf 'sudo ubuntu-drivers install --gpgpu nvidia:%s-server && sudo apt-get install -y nvidia-utils-%s-server' "${1%%.*}" "${1%%.*}"
-  elif has apt-get; then printf 'sudo apt-get install -y nvidia-driver-%s' "${1%%.*}"
+  elif has apt-get; then
+    if apt-cache show "nvidia-driver-${1%%.*}" >/dev/null 2>&1; then printf 'sudo apt-get install -y nvidia-driver-%s' "${1%%.*}"; fi
   elif has dnf; then printf 'sudo dnf module install -y nvidia-driver:latest-dkms'
   fi
   return 0
@@ -303,6 +306,56 @@ _lspci_display_devices() {
     | sed -E 's/ *\(rev [0-9a-fA-F]+\)$//'
 }
 
+# _pci_devices_dir -- where the kernel lists this machine's PCI devices. A function so bats
+# and the install scenarios can model it (as _nvidia_kernel_module_loaded, below).
+_pci_devices_dir() { printf '%s\n' /sys/bus/pci/devices; }
+
+# _sys_pci_display_devices -- the display-class devices the kernel lists, one per line in
+# lspci's shape, so what reads lspci's listing reads this one: for a machine where lspci
+# is missing or gives no answer. sysfs has ids, not names: the three GPU vendors are named
+# as lspci names them, any other by its id. Returns 1, after the lines it has, when the
+# list or a device in it cannot be read: then no GPU in it is "cannot tell".
+_sys_pci_display_devices() {
+  local dir dev class vendor device kind rc=0
+  dir="$(_pci_devices_dir)"
+  [[ -d "$dir" && -r "$dir" ]] || return 1
+  for dev in "$dir"/*; do
+    [[ -e "$dev" ]] || continue
+    class=""; vendor=""; device=""
+    { read -r class <"$dev/class"; } 2>/dev/null || true
+    case "$class" in
+      0x0300*) kind="VGA compatible controller" ;;
+      0x0302*) kind="3D controller" ;;
+      0x0380*) kind="Display controller" ;;
+      "")      rc=1; continue ;;
+      *)       continue ;;
+    esac
+    { read -r vendor <"$dev/vendor"; } 2>/dev/null || true
+    { read -r device <"$dev/device"; } 2>/dev/null || true
+    case "$vendor" in
+      0x10de) vendor="NVIDIA Corporation [10de:${device#0x}]" ;;
+      0x1002) vendor="Advanced Micro Devices, Inc. [AMD/ATI] [1002:${device#0x}]" ;;
+      0x8086) vendor="Intel Corporation [8086:${device#0x}]" ;;
+      "")     rc=1; continue ;;
+      *)      vendor="Device [${vendor#0x}:${device#0x}]" ;;
+    esac
+    printf '%s %s: %s\n' "${dev##*/}" "$kind" "$vendor"
+  done
+  return "$rc"
+}
+
+# _pci_listing -- this machine's PCI devices: lspci's listing or, where lspci is missing
+# or lists nothing, the kernel's own (_sys_pci_display_devices). Returns 1 when
+# neither could be read whole. Captured by the caller, never piped: `lspci | grep -qi` lets
+# grep close the pipe on its first hit; lspci takes SIGPIPE and pipefail makes the pipeline
+# 141, which an `if` reads as "no such GPU" — a CPU-mode cluster on a GPU host.
+_pci_listing() {
+  local out=""
+  if has lspci; then out="$(lspci 2>/dev/null || true)"; fi
+  if [[ -n "$out" ]]; then printf '%s\n' "$out"; return 0; fi
+  _sys_pci_display_devices
+}
+
 # _macos_gpu_names PROFILE -- pure: the "Chipset Model:" of every GPU in
 # `system_profiler SPDisplaysDataType` output, one per line.
 _macos_gpu_names() {
@@ -372,17 +425,44 @@ _gpu_wsl_lib_on_path() {
   log "GPU detection in the WSL distro: ${TB_WSL_GPU_LIB_DIR} put on PATH for the Windows driver's nvidia-smi"
 }
 
-# _gpu_smi ARGS... -- nvidia-smi, bounded in tracebloc's WSL distro. There it is the
-# Windows driver's (_gpu_wsl_lib_on_path), reached over WSL's GPU bridge, and a
-# wedged bridge would hang the install with no further output. TB_WSL_INTEROP_TIMEOUT
-# bounds it, as it bounds the distro's other calls into Windows
-# (_windows_host_identity). Outside the distro it is nvidia-smi, as before.
+# _gpu_smi ARGS... -- nvidia-smi, bounded: a wedged GPU or driver would hang the install
+# with no further output. 124 is the deadline: a driver is here and cannot tell, never
+# "no driver" (_gpu_smi_hung_say). In tracebloc's WSL distro it is the Windows driver's
+# (_gpu_wsl_lib_on_path), reached over WSL's GPU bridge, and TB_WSL_INTEROP_TIMEOUT bounds
+# it, as it bounds the distro's other calls into Windows (_windows_host_identity).
+# Elsewhere TB_GPU_SMI_TIMEOUT does, its own budget and not TB_PROBE_TIMEOUT's: without
+# persistence mode a healthy machine with several GPUs initialises each one first, which
+# takes many seconds.
 _gpu_smi() {
   if declare -F tb_in_wsl_distro >/dev/null 2>&1 && tb_in_wsl_distro; then
     _bounded "${TB_WSL_INTEROP_TIMEOUT:-20}" nvidia-smi "$@"
   else
-    nvidia-smi "$@"
+    _bounded "${TB_GPU_SMI_TIMEOUT:-60}" nvidia-smi "$@"
   fi
+}
+
+# _gpu_smi_answers -- the three answers detect_gpu judges, in the caller's _gpu_name,
+# _gpu_drv and _gpu_cap, one line per GPU, empty for a query that failed. A query that runs
+# out of its bound sets the caller's smi_hung, and is the last one asked: the next would
+# wait as long again.
+# `|| _x=""` is NOT decoration: under install.sh's `set -euo pipefail` a driver that
+# answers `nvidia-smi` but fails --query-gpu would abort the install, with 2>/dev/null
+# hiding the reason. Captured whole and sliced by the caller, never `| head -1`, which
+# closes the pipe after line 1. compute_cap is its own query: a driver too old to know it
+# fails that query alone, and the floor gate still reads its driver version.
+_gpu_smi_answers() {
+  _gpu_name="$(_gpu_smi --query-gpu=name --format=csv,noheader 2>/dev/null)" || { (( $? != 124 )) || smi_hung=1; _gpu_name=""; }
+  (( ! smi_hung )) || return 0
+  _gpu_drv="$(_gpu_smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null)" || { (( $? != 124 )) || smi_hung=1; _gpu_drv=""; }
+  (( ! smi_hung )) || return 0
+  _gpu_cap="$(_gpu_smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null)" || { (( $? != 124 )) || smi_hung=1; _gpu_cap=""; }
+}
+
+# _gpu_smi_hung_say -- nvidia-smi ran out of TB_GPU_SMI_TIMEOUT: say so. The floor gate
+# then gives the verdict, unreadable, and CPU mode: nothing is installed over the driver.
+_gpu_smi_hung_say() {
+  warn "nvidia-smi did not answer within ${TB_GPU_SMI_TIMEOUT:-60}s. This machine has an NVIDIA driver, but its GPU could not be checked."
+  hint "If nvidia-smi hangs when you run it yourself, reboot this machine first. If it is only slow, set TRACEBLOC_GPU_SMI_TIMEOUT to more seconds."
 }
 
 # _gpu_wsl_cannot_see_report -- the Windows installer's wsl_cannot_see_gpu
@@ -471,7 +551,7 @@ _nvidia_kernel_module_loaded() { [[ -d /proc/driver/nvidia ]]; }
 detect_gpu() {
   log "GPU detection starting — OS=$OS ARCH=$ARCH"
   TB_GPU_NVIDIA_NAMES=""
-  local lspci_out="" amd_line not_nvidia
+  local lspci_out="" pci_read=1 smi_hung=0 amd_line not_nvidia
 
   if [[ "$OS" == "Darwin" ]]; then
     TB_GPU_UNSUPPORTED_REASON=""; TB_GPU_UNSUPPORTED_NAME=""; TB_GPU_UNSUPPORTED_CODE=""
@@ -515,23 +595,8 @@ detect_gpu() {
     fi
     GPU_VENDOR="nvidia"
     NVIDIA_DRIVER_OK=true
-    # Capture-then-slice, not `nvidia-smi … | head -1`. These run
-    # under install.sh's `set -euo pipefail` by inheritance, and head closes the
-    # pipe after line 1 — one line per GPU is small today, but the shape is the
-    # one being retired fleet-wide and the slice costs nothing.
-    #
-    # `|| _x=""` is NOT decoration. These were argument-position
-    # substitutions, where a failing nvidia-smi could not trip errexit; moving
-    # them into assignments puts them where it can, so a driver that answers
-    # `nvidia-smi` but fails --query-gpu would abort the install with 2>/dev/null
-    # hiding the reason. Same neutralisation gpu-nvidia.sh:126 already uses for
-    # this exact query, and the lspci capture below.
-    # compute_cap is its own query: a driver too old to know it fails that query
-    # alone, and the floor gate still reads its driver version.
-    local _gpu_name _gpu_drv _gpu_cap
-    _gpu_name="$(_gpu_smi --query-gpu=name --format=csv,noheader 2>/dev/null)" || _gpu_name=""
-    _gpu_drv="$(_gpu_smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null)" || _gpu_drv=""
-    _gpu_cap="$(_gpu_smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null)" || _gpu_cap=""
+    local _gpu_name="" _gpu_drv="" _gpu_cap=""
+    _gpu_smi_answers
     success "NVIDIA GPU detected: ${_gpu_name%%$'\n'*}"
     log "Driver: ${_gpu_drv%%$'\n'*}"
     if ! _gpu_arch_supported; then
@@ -545,7 +610,16 @@ detect_gpu() {
       _nvidia_gpu_wsl_verdict "$_gpu_name"
       return
     fi
+    if (( smi_hung )); then _gpu_smi_hung_say; fi
     _nvidia_gpu_floor_gate "$_gpu_drv" "$_gpu_cap" "$_gpu_name"
+    return
+  # $? is the condition's own: 124 when nvidia-smi ran out of its bound. In the WSL distro
+  # the host's report still decides, below.
+  elif (( $? == 124 )) && ! { declare -F tb_in_wsl_distro >/dev/null 2>&1 && tb_in_wsl_distro; }; then
+    GPU_VENDOR="nvidia"; NVIDIA_DRIVER_OK=true
+    if ! _gpu_arch_supported; then _gpu_arch_unsupported_report ""; return; fi
+    _gpu_smi_hung_say
+    _nvidia_gpu_floor_gate "" ""
     return
   fi
 
@@ -557,13 +631,8 @@ detect_gpu() {
     _gpu_wsl_host_report
     return
   fi
-  if has lspci; then
-    # Capture ONCE, then match the captured value. `lspci | grep -qi` lets grep
-    # close the pipe on its first hit; lspci takes SIGPIPE and pipefail makes the
-    # pipeline 141, which the `if` reads as "no such GPU" — a CPU-mode cluster on
-    # a GPU host. lspci streams device-per-line, so an NVIDIA/AMD card early in
-    # the enumeration is exactly the case that loses the race.
-    lspci_out="$(lspci 2>/dev/null || true)"
+  lspci_out="$(_pci_listing)" || pci_read=0
+  if [[ -n "$lspci_out" ]]; then
     if grep -qi "NVIDIA" <<<"$lspci_out"; then
       GPU_VENDOR="nvidia"
       NVIDIA_DRIVER_OK=false
@@ -610,6 +679,13 @@ detect_gpu() {
   if not_nvidia="$(_gpu_not_nvidia_name "$(_lspci_display_devices "$lspci_out")")"; then
     _gpu_not_nvidia_report "$not_nvidia"
     info "This machine's GPU (${not_nvidia}) is not an NVIDIA GPU. Your environment will run in CPU mode."
+    return
+  fi
+
+  # "No GPU" only when a list of this machine's devices was read.
+  if (( ! pci_read )); then
+    warn "Couldn't check this machine for a GPU: lspci gave no answer and the kernel's list of PCI devices could not be read. Training will use the CPU."
+    hint "If this machine has an NVIDIA GPU, install pciutils (it has lspci), then re-run the installer."
     return
   fi
 

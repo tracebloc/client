@@ -308,7 +308,8 @@ install_nvidia_drivers() {
         cmd="apt-get install ${pkg}"; tried="'${cmd}'"; want=("${pkg#nvidia-driver-}")
         $PM_INSTALL "$pkg"
       else
-        cmd="apt-get install nvidia-driver-${floor_series}"; tried="'${cmd}'"; want=("$floor_series")
+        # apt lists no nvidia-driver-N: `cmd` stays empty, so the hint never repeats this.
+        tried="'apt-get install nvidia-driver-${floor_series}'"; want=("$floor_series")
         $PM_INSTALL "nvidia-driver-${floor_series}"
       fi || failed="the NVIDIA driver package did not install"
     fi
